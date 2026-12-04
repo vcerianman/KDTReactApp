@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
     useQuery,
     useInfiniteQuery,
@@ -1577,14 +1577,14 @@ function PostCard({
                             </div>
                         )}
 
-                            <input
-                                ref={imageInputRef}
-                                type="file"
-                                accept="image/png,image/jpeg,image/webp"
-                                multiple
-                                style={{ display: 'none' }}
-                                onChange={handleReplyImagesSelect}
-                            />
+                        <input
+                            ref={imageInputRef}
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp"
+                            multiple
+                            style={{ display: 'none' }}
+                            onChange={handleReplyImagesSelect}
+                        />
                     </div>
 
                     <input
@@ -1643,6 +1643,7 @@ function PostCard({
 function CommunicationContent() {
     const client = useQueryClient();
     const navigate = useNavigate();
+    const [searchParams, setSearchParams] = useSearchParams();
     const { currentUser } = useCurrentUser();
 
     // Fetch all users to dynamically map usernames/fullnames -> user IDs
@@ -1698,8 +1699,18 @@ function CommunicationContent() {
     const usersMapRef = useRef(usersMap);
     usersMapRef.current = usersMap;
 
-    // Default activeProjectId to 'global'
-    const [activeProjectId, setActiveProjectId] = useState('global');
+    // Resolve project ID from URL (?project=3) or default to 'global'
+    const urlProjectParam = searchParams.get('project') ?? searchParams.get('projectId');
+    const resolvedUrlProjectId = urlProjectParam && urlProjectParam.trim() !== ''
+        ? urlProjectParam.trim()
+        : 'global';
+
+    const [activeProjectId, setActiveProjectId] = useState(resolvedUrlProjectId);
+
+    // Sync activeProjectId whenever the URL query param changes (e.g. clicking a notification link)
+    useEffect(() => {
+        setActiveProjectId(resolvedUrlProjectId);
+    }, [resolvedUrlProjectId]);
 
     // Fetch involved projects
     const {
@@ -1839,7 +1850,10 @@ function CommunicationContent() {
     }, []);
 
     // Fetch active project detailed data
-    const { data: activeProjectDetails } = useQuery({
+    const {
+        data: activeProjectDetails,
+        isLoading: loadingProjectDetails
+    } = useQuery({
         queryKey: ['commActiveProjectDetails', activeProjectId],
         queryFn: async () => {
             if (!activeProjectId || activeProjectId === 'global') {
@@ -1851,7 +1865,7 @@ function CommunicationContent() {
                     status: 'ACTIVE',
                     owner: 'All Users',
                     users: [
-                        { id: '1', fullname: 'All Users', username: 'everyone', image: DEFAULT_AVATAR_URL }
+                        { id: '1', fullname: 'All Users', username: 'everyone', image: DEFAULT_AVATAR_URL, _isFallbackMock: true }
                     ]
                 };
             }
@@ -1906,27 +1920,101 @@ function CommunicationContent() {
                     username: pData.owner,
                     image: DEFAULT_AVATAR_URL
                 }];
-            } else if (pUsers.length === 0) {
+            } else if (pUsers.length === 0 && pData) {
                 pUsers = [
-                    { id: '1', fullname: 'vcerianman', username: 'vcerianman', image: DEFAULT_AVATAR_URL },
-                    { id: '2', fullname: 'Ngo Lo Do', username: 'NgoLoDo', image: DEFAULT_AVATAR_URL },
-                    { id: '3', fullname: 'KDT', username: 'KDT', image: DEFAULT_AVATAR_URL },
-                    { id: '4', fullname: 'Khang nig', username: 'khanig', image: DEFAULT_AVATAR_URL }
+                    { id: '1', fullname: 'vcerianman', username: 'vcerianman', image: DEFAULT_AVATAR_URL, _isFallbackMock: true },
+                    { id: '2', fullname: 'Ngo Lo Do', username: 'NgoLoDo', image: DEFAULT_AVATAR_URL, _isFallbackMock: true },
+                    { id: '3', fullname: 'KDT', username: 'KDT', image: DEFAULT_AVATAR_URL, _isFallbackMock: true },
+                    { id: '4', fullname: 'Khang nig', username: 'khanig', image: DEFAULT_AVATAR_URL, _isFallbackMock: true }
                 ];
             }
 
             return {
                 id: String(activeProjectId),
                 isGlobal: false,
+                notFound: !pData && pUsers.length === 0,
                 title: pData?.title || `Project ${activeProjectId}`,
                 desc: pData?.desc || pData?.description || 'Project collaboration and team discussions',
                 status: (pData?.status || 'ACTIVE').toUpperCase(),
-                owner: pData?.owner || 'KDT',
+                owner: pData?.owner || null,
+                ownerId: pData?.ownerId ?? pData?.owner_id ?? null,
+                createdBy: pData?.createdBy ?? null,
                 users: pUsers
             };
         },
         enabled: Boolean(activeProjectId)
     });
+    const isGlobalChat = activeProjectId === 'global';
+
+    const { isCheckingAffiliation, isAffiliated } = useMemo(() => {
+        if (isGlobalChat) {
+            return { isCheckingAffiliation: false, isAffiliated: true };
+        }
+
+        const userIdStr = currentUser?.id && currentUser.id !== '?' ? String(currentUser.id).trim() : '';
+        const usernameLower = currentUser?.username && currentUser.username !== '?'
+            ? String(currentUser.username).trim().toLowerCase()
+            : '';
+        const isUserLoaded = Boolean(userIdStr || usernameLower);
+
+        if (!isUserLoaded || (loadingProjects && projects.length === 0) || loadingProjectDetails) {
+            return { isCheckingAffiliation: true, isAffiliated: false };
+        }
+
+        const targetId = String(activeProjectId || '').trim();
+        if (!targetId) {
+            return { isCheckingAffiliation: false, isAffiliated: false };
+        }
+
+        // 1. Check user's involved projects list
+        if (projects.some(p => String(p.id) === targetId)) {
+            return { isCheckingAffiliation: false, isAffiliated: true };
+        }
+
+        // 2. Check currentUser.projects
+        const inAuthProjects = Array.isArray(currentUser?.projects) && currentUser.projects.some(p => {
+            const pId = String(typeof p === 'object' && p !== null ? (p.id ?? p.projectId ?? p._id ?? '') : p).trim();
+            return pId === targetId;
+        });
+        if (inAuthProjects) {
+            return { isCheckingAffiliation: false, isAffiliated: true };
+        }
+
+        // 3. Check project owner, creator, or member list
+        if (activeProjectDetails && !activeProjectDetails.notFound) {
+            const ownerIdStr = activeProjectDetails.ownerId !== null && activeProjectDetails.ownerId !== undefined
+                ? String(activeProjectDetails.ownerId).trim()
+                : '';
+            const ownerNameLower = activeProjectDetails.owner
+                ? String(activeProjectDetails.owner).trim().toLowerCase()
+                : '';
+            const createdByLower = activeProjectDetails.createdBy
+                ? String(activeProjectDetails.createdBy).trim().toLowerCase()
+                : '';
+
+            const isOwnerMatch =
+                (userIdStr && ownerIdStr && userIdStr === ownerIdStr) ||
+                (usernameLower && ownerNameLower && usernameLower === ownerNameLower) ||
+                (usernameLower && createdByLower && usernameLower === createdByLower);
+
+            if (isOwnerMatch) {
+                return { isCheckingAffiliation: false, isAffiliated: true };
+            }
+
+            const isMemberMatch = Array.isArray(activeProjectDetails.users) && activeProjectDetails.users.some(u => {
+                if (!u || u._isFallbackMock) return false;
+                const memberId = String(typeof u === 'object' ? (u.id ?? u._id ?? u.userId ?? '') : u).trim();
+                const memberUsername = String(typeof u === 'object' ? (u.username ?? u.userName ?? '') : u).trim().toLowerCase();
+                return (userIdStr && memberId === userIdStr) || (usernameLower && memberUsername === usernameLower);
+            });
+
+            if (isMemberMatch) {
+                return { isCheckingAffiliation: false, isAffiliated: true };
+            }
+        }
+
+        return { isCheckingAffiliation: false, isAffiliated: false };
+    }, [isGlobalChat, currentUser, loadingProjects, projects, loadingProjectDetails, activeProjectId, activeProjectDetails]);
 
     // Fetch top-level posts for active project (replies are cursor-paginated per post)
     const {
@@ -2000,12 +2088,17 @@ function CommunicationContent() {
 
             return topLevelPosts;
         },
-        enabled: Boolean(activeProjectId)
+        enabled: Boolean(activeProjectId) && (isGlobalChat || isAffiliated)
     });
 
     // Real-time SSE Connection for Posts & Replies
     useEffect(() => {
-        if (!activeProjectId || typeof window === 'undefined' || typeof window.EventSource === 'undefined') {
+        if (
+            !activeProjectId ||
+            (!isGlobalChat && !isAffiliated) ||
+            typeof window === 'undefined' ||
+            typeof window.EventSource === 'undefined'
+        ) {
             return;
         }
 
@@ -2259,7 +2352,7 @@ function CommunicationContent() {
         return () => {
             eventSource.close();
         };
-    }, [activeProjectId, client, formatPostItem]);
+    }, [activeProjectId, isGlobalChat, isAffiliated, client, formatPostItem]);
 
     const [isCreatePostOpen, setIsCreatePostOpen] = useState(false);
     const [submittingPost, setSubmittingPost] = useState(false);
@@ -2297,11 +2390,16 @@ function CommunicationContent() {
     };
 
     const handleSelectProject = (projId) => {
-        if (String(projId) === String(activeProjectId)) return;
-        setActiveProjectId(projId);
+        const normalizedId = projId ? String(projId) : 'global';
+        if (normalizedId === String(activeProjectId)) return;
+        setActiveProjectId(normalizedId);
+        if (normalizedId === 'global') {
+            setSearchParams({});
+        } else {
+            setSearchParams({ project: normalizedId });
+        }
     };
 
-    const isGlobalChat = activeProjectId === 'global';
     const activeProject = activeProjectDetails || (isGlobalChat ? {
         id: null,
         isGlobal: true,
@@ -2309,7 +2407,7 @@ function CommunicationContent() {
         desc: 'For all users',
         status: 'ACTIVE',
         owner: 'All Users',
-        users: [{ id: '1', fullname: 'All Users', username: 'everyone', image: DEFAULT_AVATAR_URL }]
+        users: [{ id: '1', fullname: 'All Users', username: 'everyone', image: DEFAULT_AVATAR_URL, _isFallbackMock: true }]
     } : (projects.find(p => String(p.id) === String(activeProjectId)) || projects[0]));
 
     const showLoading = loadingPosts && currentPosts === undefined;
@@ -2336,9 +2434,110 @@ function CommunicationContent() {
         onReload: () => refetchPosts({ cancelRefetch: true })
     });
 
+    // Resolve numeric user IDs of everyone involved in the active project (excluding the actor)
+    const resolveProjectRecipientIds = useCallback(async (actorNumericId) => {
+        const idSet = new Set();
+
+        const addCandidate = (raw) => {
+            if (raw === null || raw === undefined) return;
+            let candidateId = null;
+            if (typeof raw === 'object') {
+                if (raw._isFallbackMock) return;
+                const rawVal = raw.id ?? raw.ID ?? raw.Id ?? raw._id ?? raw.userId ?? raw.user_id;
+                if (rawVal !== undefined && rawVal !== null && /^\d+$/.test(String(rawVal).trim())) {
+                    candidateId = Number(String(rawVal).trim());
+                } else {
+                    const resolved = resolveAuthorUserId(rawVal, raw.username, raw.fullname || raw.name, usersMapRef.current);
+                    if (/^\d+$/.test(String(resolved))) {
+                        candidateId = Number(resolved);
+                    }
+                }
+            } else {
+                const str = String(raw).trim();
+                if (/^\d+$/.test(str)) {
+                    candidateId = Number(str);
+                } else if (str) {
+                    const resolved = resolveAuthorUserId(null, str, str, usersMapRef.current);
+                    if (/^\d+$/.test(String(resolved))) {
+                        candidateId = Number(resolved);
+                    }
+                }
+            }
+
+            if (candidateId !== null && !Number.isNaN(candidateId) && candidateId > 0 && candidateId !== actorNumericId) {
+                idSet.add(candidateId);
+            }
+        };
+
+        if (isGlobalChat) {
+            (allUsers || []).forEach(addCandidate);
+            return Array.from(idSet);
+        }
+
+        if (Array.isArray(activeProjectDetails?.users)) {
+            activeProjectDetails.users.forEach(addCandidate);
+        }
+
+        const matchedProj = projects.find(p => String(p.id) === String(activeProjectId));
+        if (Array.isArray(matchedProj?.users)) {
+            matchedProj.users.forEach(addCandidate);
+        }
+
+        const ownerRaw = activeProjectDetails?.owner || matchedProj?.owner;
+        if (ownerRaw && String(ownerRaw).toLowerCase() !== 'all users') {
+            addCandidate(ownerRaw);
+        }
+
+        if (idSet.size === 0 && activeProjectId && activeProjectId !== 'global') {
+            try {
+                const pUsersRes = await request.get(`/api/users?projectId=${encodeURIComponent(activeProjectId)}`);
+                const uList = Array.isArray(pUsersRes) ? pUsersRes : (Array.isArray(pUsersRes?.data) ? pUsersRes.data : []);
+                uList.forEach(addCandidate);
+            } catch (err) {
+                // Ignore fallback fetch errors
+            }
+        }
+
+        return Array.from(idSet);
+    }, [isGlobalChat, allUsers, activeProjectDetails, projects, activeProjectId]);
+
+    // Dispatch POST /api/notifications to project members for new posts and replies
+    const sendProjectNotification = useCallback(async ({ type, resolvedProjectId }) => {
+        try {
+            const rawActorId = (currentUser?.id && currentUser.id !== '?')
+                ? String(currentUser.id)
+                : resolveAuthorUserId(null, currentUser?.username, currentUser?.fullname, usersMapRef.current);
+            const actorId = /^\d+$/.test(rawActorId) ? Number(rawActorId) : 1;
+
+            const recipientIds = await resolveProjectRecipientIds(actorId);
+            if (!recipientIds || recipientIds.length === 0) return;
+
+            const actorHandle = String(currentUser?.username || currentUser?.fullname || 'User')
+                .replace(/^@+/, '')
+                .trim();
+            const projectName = activeProject?.title || (isGlobalChat ? 'Global Discussion' : `Project ${resolvedProjectId}`);
+            const message = type === 'Reply'
+                ? `@${actorHandle} replied to a post in ${projectName}`
+                : `@${actorHandle} created a new post in ${projectName}`;
+            const link = isGlobalChat || resolvedProjectId === null || resolvedProjectId === undefined
+                ? '/communication'
+                : `/communication?project=${resolvedProjectId}`;
+
+            await request.post('/api/notifications', {
+                recipientIds,
+                actorId,
+                type,
+                message,
+                link
+            });
+        } catch (notifErr) {
+            console.warn(`Failed to send ${type} notification:`, notifErr);
+        }
+    }, [currentUser, resolveProjectRecipientIds, activeProject, isGlobalChat]);
+
     // Add New Post Handler
     const handleCreatePost = async (title, content, imageFiles = []) => {
-        if (!activeProjectId) return;
+        if (!activeProjectId || (!isGlobalChat && !isAffiliated)) return;
 
         const isUserBlocked = String(currentUser.status || '').toUpperCase() === 'BLOCKED' || String(currentUser.status || '').toUpperCase() === 'BANNED';
         if (isUserBlocked) {
@@ -2428,6 +2627,11 @@ function CommunicationContent() {
             });
             client.invalidateQueries({ queryKey: ['commPosts', activeProjectId] });
 
+            sendProjectNotification({
+                type: 'Post',
+                resolvedProjectId
+            });
+
             showToast('Post created successfully.', 'success');
             setIsCreatePostOpen(false);
         } catch (err) {
@@ -2445,7 +2649,7 @@ function CommunicationContent() {
 
     // Add Reply Handler
     const handleAddReply = async (postId, replyContent, imageFiles = []) => {
-        if (!activeProjectId) return false;
+        if (!activeProjectId || (!isGlobalChat && !isAffiliated)) return false;
         if (!replyContent || !replyContent.trim()) return false;
 
         const isUserBlocked = String(currentUser.status || '').toUpperCase() === 'BLOCKED' || String(currentUser.status || '').toUpperCase() === 'BANNED';
@@ -2518,6 +2722,11 @@ function CommunicationContent() {
                 insertReplyIntoPages(oldData, newReply, requestStartTime)
             );
             client.invalidateQueries({ queryKey: ['postReplies', normalizedParentId] });
+
+            sendProjectNotification({
+                type: 'Reply',
+                resolvedProjectId
+            });
 
             showToast('Reply sent.', 'success');
             return true;
@@ -2791,6 +3000,8 @@ function CommunicationContent() {
         });
     };
 
+    const isUnauthorizedProjectView = !isGlobalChat && !isCheckingAffiliation && !isAffiliated;
+
     return (
         <div className="communication-page-wrapper">
             <div id="navbar-root">
@@ -2866,136 +3077,167 @@ function CommunicationContent() {
                     </div>
 
                     {/* Right Content Area */}
-                    <div className="communication-content-area">
-                        {/* Top Project Banner Card */}
-                        {activeProject && (
-                            <div className={`communication-project-banner ${isGlobalChat ? 'status-active global-banner' : getProjectStatusClass(activeProject.status)}`}>
-                                {/* Left Side: Title & Description */}
-                                <div className="banner-left-section">
-                                    <div className="banner-project-title-row">
-                                        <span className="banner-project-title">{activeProject.title}</span>
-                                        {activeProject.id && (
-                                            <span className="banner-project-id">(id:{activeProject.id})</span>
-                                        )}
-                                        {isGlobalChat && (
-                                            <span className="banner-project-id banner-global-badge">Public</span>
-                                        )}
-                                    </div>
-                                    <div className="banner-project-desc">
-                                        {activeProject.desc || activeProject.description || 'Project collaboration and team discussions'}
-                                    </div>
-                                </div>
-
-                                {/* Middle Section: Users list and avatars */}
-                                <div className="banner-middle-section">
-                                    <div className="banner-users-header">
-                                        <div className="banner-users-label" title={`Users: ${bannerUsersText}`}>
-                                            Users: <span>{bannerUsersText}</span>
-                                        </div>
-                                        <button
-                                            type="button"
-                                            className="banner-info-circle-btn"
-                                            title="View involved users"
-                                            aria-label="View involved users"
-                                            onClick={handleOpenProjectUsers}
-                                        >
-                                            <svg viewBox="0 0 24 24" width="22" height="22" fill="#60646c">
-                                                <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z" />
-                                            </svg>
-                                        </button>
-                                    </div>
-                                    <div className="banner-avatars-row">
-                                        {displayedBannerUsers.map((u, idx) => (
-                                            <img
-                                                key={u.id || idx}
-                                                src={resolveUserAvatar(u)}
-                                                alt={u.fullname || u.username}
-                                                className="banner-user-avatar"
-                                                title={`${u.fullname || u.username} (@${u.username})`}
-                                                onError={(e) => {
-                                                    e.target.onerror = null;
-                                                    e.target.src = DEFAULT_AVATAR_URL;
-                                                }}
-                                            />
-                                        ))}
-                                        {extraUsersCount > 0 && (
-                                            <span className="banner-users-extra-badge">+{extraUsersCount}</span>
-                                        )}
-                                    </div>
-                                </div>
-
-                                {/* Right Section: Status & Owner */}
-                                <div className="banner-right-section">
-                                    <div className="banner-status-text">
-                                        Status: <strong>{activeProject.status || 'ACTIVE'}</strong>
-                                    </div>
-                                    <div className="banner-owner-text">
-                                        owner: @{activeProject.owner || 'KDT'}
-                                    </div>
+                    {isUnauthorizedProjectView ? (
+                        <div
+                            className="communication-unauthorized-notice"
+                            style={{
+                                flex: 1,
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                minHeight: '360px',
+                                backgroundColor: '#ffffff',
+                                borderRadius: '14px',
+                                border: '1px solid #e2e8f0',
+                                padding: '32px',
+                                textAlign: 'center',
+                                color: '#d93025',
+                                fontWeight: 600,
+                                fontSize: '1.1rem'
+                            }}
+                        >
+                            You are not authorized to view this communication board!
+                        </div>
+                    ) : isCheckingAffiliation ? (
+                        <div className="communication-content-area">
+                            <div className="communication-posts-main-card">
+                                <div className="posts-empty-state">
+                                    <p>Checking project access...</p>
                                 </div>
                             </div>
-                        )}
-
-                        {/* Posts Header */}
-                        <div className="posts-heading-row">
-                            <h2 className="posts-section-title">Posts</h2>
                         </div>
+                    ) : (
+                        <div className="communication-content-area">
+                            {/* Top Project Banner Card */}
+                            {activeProject && (
+                                <div className={`communication-project-banner ${isGlobalChat ? 'status-active global-banner' : getProjectStatusClass(activeProject.status)}`}>
+                                    {/* Left Side: Title & Description */}
+                                    <div className="banner-left-section">
+                                        <div className="banner-project-title-row">
+                                            <span className="banner-project-title">{activeProject.title}</span>
+                                            {activeProject.id && (
+                                                <span className="banner-project-id">(id:{activeProject.id})</span>
+                                            )}
+                                            {isGlobalChat && (
+                                                <span className="banner-project-id banner-global-badge">Public</span>
+                                            )}
+                                        </div>
+                                        <div className="banner-project-desc">
+                                            {activeProject.desc || activeProject.description || 'Project collaboration and team discussions'}
+                                        </div>
+                                    </div>
 
-                        {/* Main White Card containing scrollable Posts */}
-                        <div className="communication-posts-main-card">
-                            {showPostsReload ? (
-                                <div className="communication-reload-center-box">
-                                    <ReloadButton
-                                        onReload={onPostsReloadClick}
-                                        isLoading={isPostsReloading}
-                                        title="Reload posts"
-                                    />
-                                </div>
-                            ) : showLoading ? (
-                                <div className="posts-empty-state">
-                                    <p>Loading discussions...</p>
-                                </div>
-                            ) : !currentPosts || currentPosts.length === 0 ? (
-                                <div className="posts-empty-state">
-                                    <p>No posts in <strong>{activeProject?.title}</strong> yet.</p>
-                                    <p className="posts-empty-subtitle">Be the first to share an update or start a discussion!</p>
-                                </div>
-                            ) : (
-                                <div className="posts-list-wrapper">
-                                    {currentPosts.map((post) => (
-                                        <PostCard
-                                            key={post.id}
-                                            post={post}
-                                            formatPostItem={formatPostItem}
-                                            onAddReply={handleAddReply}
-                                            onImageClick={handleOpenImageLightbox}
-                                            onError={(msg) => showToast(msg, 'error')}
-                                            currentUser={currentUser}
-                                            usersMap={usersMap}
-                                            projectTitle={activeProject?.title || (isGlobalChat ? 'Global Discussion' : 'Current Project')}
-                                            projectId={activeProject?.id}
-                                            onOpenInfo={handleOpenInfo}
-                                            onOpenEditPost={handleOpenEditPost}
-                                            onOpenEditReply={handleOpenEditReply}
-                                            onDelete={handleDeleteMessage}
-                                            onReport={handleReport}
-                                        />
-                                    ))}
+                                    {/* Middle Section: Users list and avatars */}
+                                    <div className="banner-middle-section">
+                                        <div className="banner-users-header">
+                                            <div className="banner-users-label" title={`Users: ${bannerUsersText}`}>
+                                                Users: <span>{bannerUsersText}</span>
+                                            </div>
+                                            <button
+                                                type="button"
+                                                className="banner-info-circle-btn"
+                                                title="View involved users"
+                                                aria-label="View involved users"
+                                                onClick={handleOpenProjectUsers}
+                                            >
+                                                <svg viewBox="0 0 24 24" width="22" height="22" fill="#60646c">
+                                                    <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z" />
+                                                </svg>
+                                            </button>
+                                        </div>
+                                        <div className="banner-avatars-row">
+                                            {displayedBannerUsers.map((u, idx) => (
+                                                <img
+                                                    key={u.id || idx}
+                                                    src={resolveUserAvatar(u)}
+                                                    alt={u.fullname || u.username}
+                                                    className="banner-user-avatar"
+                                                    title={`${u.fullname || u.username} (@${u.username})`}
+                                                    onError={(e) => {
+                                                        e.target.onerror = null;
+                                                        e.target.src = DEFAULT_AVATAR_URL;
+                                                    }}
+                                                />
+                                            ))}
+                                            {extraUsersCount > 0 && (
+                                                <span className="banner-users-extra-badge">+{extraUsersCount}</span>
+                                            )}
+                                        </div>
+                                    </div>
+
+                                    {/* Right Section: Status & Owner */}
+                                    <div className="banner-right-section">
+                                        <div className="banner-status-text">
+                                            Status: <strong>{activeProject.status || 'ACTIVE'}</strong>
+                                        </div>
+                                        <div className="banner-owner-text">
+                                            owner: @{activeProject.owner || 'KDT'}
+                                        </div>
+                                    </div>
                                 </div>
                             )}
-                        </div>
 
-                        {/* Create New Post Button */}
-                        <div className="create-post-btn-row">
-                            <button
-                                type="button"
-                                className="btn-create-new-post"
-                                onClick={() => setIsCreatePostOpen(true)}
-                            >
-                                Create new post
-                            </button>
+                            {/* Posts Header */}
+                            <div className="posts-heading-row">
+                                <h2 className="posts-section-title">Posts</h2>
+                            </div>
+
+                            {/* Main White Card containing scrollable Posts */}
+                            <div className="communication-posts-main-card">
+                                {showPostsReload ? (
+                                    <div className="communication-reload-center-box">
+                                        <ReloadButton
+                                            onReload={onPostsReloadClick}
+                                            isLoading={isPostsReloading}
+                                            title="Reload posts"
+                                        />
+                                    </div>
+                                ) : showLoading ? (
+                                    <div className="posts-empty-state">
+                                        <p>Loading discussions...</p>
+                                    </div>
+                                ) : !currentPosts || currentPosts.length === 0 ? (
+                                    <div className="posts-empty-state">
+                                        <p>No posts in <strong>{activeProject?.title}</strong> yet.</p>
+                                        <p className="posts-empty-subtitle">Be the first to share an update or start a discussion!</p>
+                                    </div>
+                                ) : (
+                                    <div className="posts-list-wrapper">
+                                        {currentPosts.map((post) => (
+                                            <PostCard
+                                                key={post.id}
+                                                post={post}
+                                                formatPostItem={formatPostItem}
+                                                onAddReply={handleAddReply}
+                                                onImageClick={handleOpenImageLightbox}
+                                                onError={(msg) => showToast(msg, 'error')}
+                                                currentUser={currentUser}
+                                                usersMap={usersMap}
+                                                projectTitle={activeProject?.title || (isGlobalChat ? 'Global Discussion' : 'Current Project')}
+                                                projectId={activeProject?.id}
+                                                onOpenInfo={handleOpenInfo}
+                                                onOpenEditPost={handleOpenEditPost}
+                                                onOpenEditReply={handleOpenEditReply}
+                                                onDelete={handleDeleteMessage}
+                                                onReport={handleReport}
+                                            />
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+
+                            {/* Create New Post Button */}
+                            <div className="create-post-btn-row">
+                                <button
+                                    type="button"
+                                    className="btn-create-new-post"
+                                    onClick={() => setIsCreatePostOpen(true)}
+                                >
+                                    Create new post
+                                </button>
+                            </div>
                         </div>
-                    </div>
+                    )}
                 </div>
             </div>
 
