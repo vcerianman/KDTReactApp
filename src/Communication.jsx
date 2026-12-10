@@ -2400,15 +2400,17 @@ function CommunicationContent() {
         }
     };
 
-    const activeProject = activeProjectDetails || (isGlobalChat ? {
-        id: null,
-        isGlobal: true,
-        title: 'Global Discussion',
-        desc: 'For all users',
-        status: 'ACTIVE',
-        owner: 'All Users',
-        users: [{ id: '1', fullname: 'All Users', username: 'everyone', image: DEFAULT_AVATAR_URL, _isFallbackMock: true }]
-    } : (projects.find(p => String(p.id) === String(activeProjectId)) || projects[0]));
+    const activeProject = useMemo(() => (
+        activeProjectDetails || (isGlobalChat ? {
+            id: null,
+            isGlobal: true,
+            title: 'Global Discussion',
+            desc: 'For all users',
+            status: 'ACTIVE',
+            owner: 'All Users',
+            users: [{ id: '1', fullname: 'All Users', username: 'everyone', image: DEFAULT_AVATAR_URL, _isFallbackMock: true }]
+        } : (projects.find(p => String(p.id) === String(activeProjectId)) || projects[0]))
+    ), [activeProjectDetails, isGlobalChat, projects, activeProjectId]);
 
     const showLoading = loadingPosts && currentPosts === undefined;
 
