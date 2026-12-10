@@ -47,6 +47,18 @@ function NavBar({ userId = "?", fullName = "?", userName = "?", userImg = "/Prof
     const searchRef = useRef(null);
 
     const activeUserId = currentUserId && currentUserId !== '?' ? currentUserId : (cachedUser?.id && cachedUser.id !== '?' ? cachedUser.id : null);
+    const normalizedRole = String(currentRole || userRole || role || cachedUser?.role || '').toUpperCase();
+    const isAdminOrGod = normalizedRole.includes('ADMIN') || normalizedRole.includes('GOD');
+    const isAdminOrGodRef = useRef(isAdminOrGod);
+    isAdminOrGodRef.current = isAdminOrGod;
+
+    const canReceiveNotification = (item) => {
+        const typeStr = String(item?.type || '').toLowerCase();
+        if ((typeStr.includes('report') || typeStr.includes('appeal')) && !isAdminOrGodRef.current) {
+            return false;
+        }
+        return true;
+    };
 
     // If a token is present but we still have no resolved user (e.g. right after login navigates here),
     // force-invalidate the React Query cache so the NavBar re-fetches /api/auth/me immediately.
@@ -99,14 +111,15 @@ function NavBar({ userId = "?", fullName = "?", userName = "?", userImg = "/Prof
         // 2. Fetch user's notifications: GET /api/notifications/{userId}?limit=20
         getUserNotifications(activeUserId, { limit: 20 }, usersMap).then((data) => {
             if (isMounted && Array.isArray(data) && data.length > 0) {
-                setNotifications(data);
+                const filtered = data.filter((item) => canReceiveNotification(item));
+                setNotifications(filtered);
             }
         }).catch(() => {});
 
         return () => {
             isMounted = false;
         };
-    }, [activeUserId, usersMap]);
+    }, [activeUserId, usersMap, isAdminOrGod]);
 
     // Real-time SSE Connection for Notifications: GET /api/notifications/stream?token=...
     useEffect(() => {
@@ -121,7 +134,7 @@ function NavBar({ userId = "?", fullName = "?", userName = "?", userImg = "/Prof
             onNotification: (rawItem) => {
                 console.log('New notification received via SSE:', rawItem);
                 const formatted = formatNotificationItem(rawItem, usersMap);
-                if (!formatted) return;
+                if (!formatted || !canReceiveNotification(formatted)) return;
 
                 setNotifications(prev => {
                     // Prevent duplicate notification
@@ -212,8 +225,6 @@ function NavBar({ userId = "?", fullName = "?", userName = "?", userImg = "/Prof
     }, [cachedUser, userId, fullName, userName, userImg, userRole, role, theme]);
 
     const profilePath = currentUserId && currentUserId !== '?' ? `/profile/${currentUserId}` : '/profile';
-    const normalizedRole = String(currentRole || userRole || role || '').toUpperCase();
-    const isAdminOrGod = normalizedRole.includes('ADMIN') || normalizedRole.includes('GOD');
 
     const handleToggleSettings = (e) => {
         e.stopPropagation();
@@ -231,7 +242,7 @@ function NavBar({ userId = "?", fullName = "?", userName = "?", userImg = "/Prof
         if (nextState && activeUserId) {
             getUserNotifications(activeUserId, { limit: 20 }, usersMap).then((data) => {
                 if (Array.isArray(data) && data.length > 0) {
-                    setNotifications(data);
+                    setNotifications(data.filter((item) => canReceiveNotification(item)));
                 }
             }).catch(() => {});
 
@@ -677,7 +688,13 @@ function NavBar({ userId = "?", fullName = "?", userName = "?", userImg = "/Prof
 
     // 3. HTML
     const trimmedSearch = searchQuery.trim();
-    const localUnreadCount = notifications.filter(n => !n.read).length;
+    const visibleNotifications = isAdminOrGod
+        ? notifications
+        : notifications.filter((item) => {
+            const typeStr = String(item?.type || '').toLowerCase();
+            return !typeStr.includes('report') && !typeStr.includes('appeal');
+        });
+    const localUnreadCount = visibleNotifications.filter(n => !n.read).length;
     const unreadCount = serverUnreadCount !== null ? serverUnreadCount : localUnreadCount;
 
     return (
@@ -900,10 +917,10 @@ function NavBar({ userId = "?", fullName = "?", userName = "?", userImg = "/Prof
                                     )}
                                 </div>
                                 <div className="notifications-list" style={styles.notificationsList}>
-                                    {notifications.length === 0 ? (
+                                    {visibleNotifications.length === 0 ? (
                                         <div style={styles.notificationsEmpty}>No notifications</div>
                                     ) : (
-                                        notifications.map((item) => (
+                                        visibleNotifications.map((item) => (
                                             <div
                                                 key={item.id}
                                                 className={`notif-item ${item.read ? 'read' : 'unread'}`}

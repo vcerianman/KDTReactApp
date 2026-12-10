@@ -18,6 +18,8 @@ export function formatNotificationItem(item, usersMap = {}) {
             title = "New changes in tasks' statuses.";
         } else if (typeStr.includes('appeal')) {
             title = "Appeal submitted";
+        } else if (typeStr.includes('report')) {
+            title = "Report submitted";
         } else if (typeStr.includes('memberadd') || typeStr.includes('member_add')) {
             title = "Added to project";
         } else if (typeStr.includes('memberremove') || typeStr.includes('member_remove')) {
@@ -503,38 +505,72 @@ export const sendMemberChangeNotification = async ({
 };
 
 /**
+ * Resolves user IDs strictly belonging to ADMIN / GOD roles.
+ */
+async function fetchAdminRecipientIds() {
+    let adminUsers = [];
+    try {
+        const res = await request.get('/api/users/admins');
+        adminUsers = Array.isArray(res) ? res : (res?.data || res?.content || res?.admins || []);
+    } catch (e) {
+        console.warn('GET /api/users/admins failed:', e);
+    }
+
+    const filteredAdmins = (adminUsers || []).filter((u) => {
+        if (!u || typeof u !== 'object') return true;
+        const roleVal = u.role || u.userRole;
+        if (!roleVal) return true;
+        const normalized = String(roleVal).toUpperCase();
+        return normalized.includes('ADMIN') || normalized.includes('GOD');
+    });
+
+    let recipientIds = [
+        ...new Set(
+            filteredAdmins
+                .map((u) => Number(typeof u === 'object' && u !== null ? (u.id ?? u.userId ?? u._id) : u))
+                .filter((id) => !isNaN(id) && id > 0)
+        )
+    ];
+
+    if (recipientIds.length === 0) {
+        try {
+            const usersRes = await request.get('/api/users');
+            const allUsers = Array.isArray(usersRes) ? usersRes : (usersRes?.data || usersRes?.content || []);
+            recipientIds = [
+                ...new Set(
+                    allUsers
+                        .filter((u) => {
+                            const normalized = String(u?.role || u?.userRole || '').toUpperCase();
+                            return normalized.includes('ADMIN') || normalized.includes('GOD');
+                        })
+                        .map((u) => Number(u?.id ?? u?.userId ?? u?._id))
+                        .filter((id) => !isNaN(id) && id > 0)
+                )
+            ];
+        } catch (fallbackErr) {
+            console.warn('Fallback GET /api/users for admins failed:', fallbackErr);
+        }
+    }
+
+    return recipientIds.length > 0 ? recipientIds : [1];
+}
+
+function resolveNotificationActorId(actorId) {
+    const parsed = Number(actorId);
+    return !isNaN(parsed) && parsed > 0 ? parsed : 1;
+}
+
+/**
  * Sends a notification when a banned user submits an appeal.
- * Queries GET /api/users/admins to get all admin user IDs.
+ * Only ADMIN / GOD users receive this notification.
  * - type: "appeal"
  * - message: "@<username> appealed and needs reviewing."
- * - link: "/admin"
+ * - link: "/admin?tab=appeals"
  */
 export const sendAppealNotification = async ({ username, actorId = null }) => {
     try {
-        let adminUsers = [];
-        try {
-            const res = await request.get('/api/users/admins');
-            adminUsers = Array.isArray(res) ? res : (res?.data || res?.content || res?.admins || []);
-        } catch (e) {
-            console.warn('GET /api/users/admins failed:', e);
-        }
-
-        let recipientIds = [
-            ...new Set(
-                adminUsers
-                    .map((u) => Number(typeof u === 'object' && u !== null ? (u.id ?? u.userId ?? u._id) : u))
-                    .filter((id) => !isNaN(id) && id > 0)
-            )
-        ];
-
-        if (recipientIds.length === 0) {
-            recipientIds = [1];
-        }
-
-        let resolvedActorId = Number(actorId);
-        if (isNaN(resolvedActorId) || resolvedActorId <= 0) {
-            resolvedActorId = 1;
-        }
+        const recipientIds = await fetchAdminRecipientIds();
+        const resolvedActorId = resolveNotificationActorId(actorId);
 
         const cleanUsername = String(username || 'User').trim();
         const handle = cleanUsername.startsWith('@') ? cleanUsername : `@${cleanUsername}`;
@@ -545,12 +581,59 @@ export const sendAppealNotification = async ({ username, actorId = null }) => {
             actorId: resolvedActorId,
             type: "appeal",
             message,
-            link: "/admin"
+            link: "/admin?tab=appeals"
         };
 
         return await createNotification(payload);
     } catch (err) {
         console.warn('sendAppealNotification error:', err);
+        return null;
+    }
+};
+
+/**
+ * Sends a notification when a user submits a report.
+ * Only ADMIN / GOD users receive this notification.
+ * - type: "report"
+ * - message: "@<author> reported @<target> (<type>) and needs reviewing."
+ * - link: "/admin?tab=reports"
+ */
+export const sendReportNotification = async ({
+    username,
+    targetUsername = '',
+    reportType = 'user',
+    reason = '',
+    actorId = null
+}) => {
+    try {
+        const recipientIds = await fetchAdminRecipientIds();
+        const resolvedActorId = resolveNotificationActorId(actorId);
+
+        const cleanAuthor = String(username || 'User').trim();
+        const actorHandle = cleanAuthor.startsWith('@') ? cleanAuthor : `@${cleanAuthor}`;
+
+        const cleanTarget = String(targetUsername || '').trim();
+        const targetHandle = cleanTarget
+            ? (cleanTarget.startsWith('@') ? cleanTarget : `@${cleanTarget}`)
+            : '';
+
+        const typeLabel = String(reportType || 'user').trim().toLowerCase();
+        const detailSuffix = reason ? ` (${reason})` : '';
+        const message = targetHandle
+            ? `${actorHandle} reported ${targetHandle} (${typeLabel})${detailSuffix} and needs reviewing.`
+            : `${actorHandle} submitted a ${typeLabel} report${detailSuffix} and needs reviewing.`;
+
+        const payload = {
+            recipientIds,
+            actorId: resolvedActorId,
+            type: "report",
+            message,
+            link: "/admin?tab=reports"
+        };
+
+        return await createNotification(payload);
+    } catch (err) {
+        console.warn('sendReportNotification error:', err);
         return null;
     }
 };

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
+import { useSearchParams } from 'react-router-dom';
 import {
     useQuery,
     useInfiniteQuery,
@@ -14,6 +15,7 @@ import { useTheme } from './useTheme';
 import { useCurrentUser, DEFAULT_AVATAR_URL } from './useCurrentUser';
 import AdminProjectCardSkeleton from './AdminProjectCardSkeleton';
 import ReloadButton, { useReloadTimeout } from './ReloadButton';
+import { openNotificationsStream, formatNotificationItem } from './api/notificationApi';
 
 // Wrapper that handles 10s load timeout / error state with centered ReloadButton
 function AdminTabPanelSection({ loading, error, hasData, onReload, title = 'Reload', children }) {
@@ -2702,13 +2704,34 @@ const initialAdminUsers = [
     }
 ];
 
+const VALID_ADMIN_TABS = new Set(['projects', 'tasks', 'users', 'reports', 'appeals']);
+
 // Inner Admin Panel Content with TanStack Query
 function AdminPanelContent() {
     const { isDark } = useTheme();
     const client = useQueryClient();
+    const [searchParams, setSearchParams] = useSearchParams();
 
-    // Active Tab State ('projects', 'tasks', 'users', 'reports')
-    const [activeTab, setActiveTab] = useState('projects');
+    // Active Tab State ('projects', 'tasks', 'users', 'reports', 'appeals') synced with ?tab=
+    const initialTabParam = (searchParams.get('tab') || '').toLowerCase().trim();
+    const [activeTab, setActiveTab] = useState(
+        VALID_ADMIN_TABS.has(initialTabParam) ? initialTabParam : 'projects'
+    );
+
+    useEffect(() => {
+        const tabParam = (searchParams.get('tab') || '').toLowerCase().trim();
+        if (VALID_ADMIN_TABS.has(tabParam) && tabParam !== activeTab) {
+            setActiveTab(tabParam);
+        }
+    }, [searchParams, activeTab]);
+
+    const handleTabSelect = (nextTab, extraAction) => {
+        setActiveTab(nextTab);
+        setSearchParams(nextTab === 'projects' ? {} : { tab: nextTab }, { replace: true });
+        if (extraAction) {
+            extraAction();
+        }
+    };
 
     // Search query state within projects tab, users tab, appeals tab & reports tab
     const [projectSearch, setProjectSearch] = useState('');
@@ -3671,6 +3694,41 @@ function AdminPanelContent() {
     const normalizedRole = String(currentUser.role || '').toUpperCase();
     const isAuthorized = normalizedRole.includes('ADMIN') || normalizedRole.includes('GOD');
 
+    // Real-time SSE notification listener for User Reports & Appeals (ADMIN / GOD only)
+    useEffect(() => {
+        if (!isAuthorized || typeof window === 'undefined') return;
+
+        const token = localStorage.getItem('token') || '';
+        const eventSource = openNotificationsStream({
+            token,
+            onNotification: (rawItem) => {
+                const formatted = formatNotificationItem(rawItem);
+                if (!formatted) return;
+                const typeStr = String(formatted.type || '').toLowerCase();
+
+                if (typeStr.includes('report')) {
+                    client.invalidateQueries({ queryKey: ['adminReports'] });
+                    setToast({
+                        message: formatted.message || 'New user report submitted and needs reviewing.',
+                        type: 'error'
+                    });
+                } else if (typeStr.includes('appeal')) {
+                    client.invalidateQueries({ queryKey: ['adminAppeals'] });
+                    setToast({
+                        message: formatted.message || 'New appeal submitted and needs reviewing.',
+                        type: 'success'
+                    });
+                }
+            }
+        });
+
+        return () => {
+            if (eventSource && typeof eventSource.close === 'function') {
+                eventSource.close();
+            }
+        };
+    }, [isAuthorized, client]);
+
     const {
         showReload: showAuthReload,
         isReloading: isAuthReloading,
@@ -3756,24 +3814,21 @@ function AdminPanelContent() {
                     <button
                         type="button"
                         className={`admin-tab ${activeTab === 'projects' ? 'active' : ''}`}
-                        onClick={() => setActiveTab('projects')}
+                        onClick={() => handleTabSelect('projects')}
                     >
                         Edit Projects
                     </button>
                     <button
                         type="button"
                         className={`admin-tab ${activeTab === 'tasks' ? 'active' : ''}`}
-                        onClick={() => {
-                            setActiveTab('tasks');
-                            fetchAllTasks();
-                        }}
+                        onClick={() => handleTabSelect('tasks', fetchAllTasks)}
                     >
                         Edit Tasks
                     </button>
                     <button
                         type="button"
                         className={`admin-tab ${activeTab === 'users' ? 'active' : ''}`}
-                        onClick={() => setActiveTab('users')}
+                        onClick={() => handleTabSelect('users')}
                     >
                         Edit Users
                     </button>
@@ -3782,22 +3837,22 @@ function AdminPanelContent() {
                     <button
                         type="button"
                         className={`admin-tab tab-reports ${activeTab === 'reports' ? 'active' : ''}`}
-                        onClick={() => {
-                            setActiveTab('reports');
-                            fetchReports();
-                        }}
+                        onClick={() => handleTabSelect('reports', fetchReports)}
                     >
                         User Reports
+                        {reportsList.length > 0 && (
+                            <span className="admin-tab-badge reports-badge">{reportsList.length}</span>
+                        )}
                     </button>
                     <button
                         type="button"
                         className={`admin-tab tab-appeals ${activeTab === 'appeals' ? 'active' : ''}`}
-                        onClick={() => {
-                            setActiveTab('appeals');
-                            fetchAppeals();
-                        }}
+                        onClick={() => handleTabSelect('appeals', fetchAppeals)}
                     >
                         Appeals
+                        {appealsList.length > 0 && (
+                            <span className="admin-tab-badge appeals-badge">{appealsList.length}</span>
+                        )}
                     </button>
                 </div>
 

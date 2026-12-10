@@ -6,6 +6,7 @@ import Notification from './Notification';
 import request from './api/Request';
 import { useTheme } from './useTheme';
 import useCurrentUser from './useCurrentUser';
+import { sendReportNotification } from './api/notificationApi';
 
 function Report() {
     const { isDark } = useTheme();
@@ -81,6 +82,19 @@ function Report() {
                 } catch (err2) {
                     throw err1; // Throw original error if both fail
                 }
+            }
+
+            // Push notification strictly to ADMIN / GOD users
+            try {
+                await sendReportNotification({
+                    username: payload.author,
+                    targetUsername: payload.targetUsername,
+                    reportType,
+                    reason,
+                    actorId: loggedInUser?.id
+                });
+            } catch (notiErr) {
+                console.warn('Failed to push report notification to admins:', notiErr);
             }
 
             setIsSubmitted(true);

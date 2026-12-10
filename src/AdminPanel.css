@@ -111,6 +111,30 @@
     background-color: #82d8ea;
 }
 
+.admin-panel-page-wrapper .admin-tab-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    margin-left: 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1;
+    color: #ffffff;
+    vertical-align: middle;
+}
+
+.admin-panel-page-wrapper .admin-tab-badge.reports-badge {
+    background-color: #d93025;
+}
+
+.admin-panel-page-wrapper .admin-tab-badge.appeals-badge {
+    background-color: #e65100;
+}
+
 /* #endregion */
 
 /* #region Main Admin Content Card */
