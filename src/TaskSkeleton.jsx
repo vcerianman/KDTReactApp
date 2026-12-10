@@ -26,7 +26,9 @@ function TaskCardSkeleton() {
     );
 }
 
-function TaskSkeleton({ tasksPerColumn = 2 }) {
+function TaskSkeleton({ tasksPerColumn = 2, onPrevProject = null, onNextProject = null }) {
+    const hasInteractiveNav = typeof onPrevProject === 'function' && typeof onNextProject === 'function';
+
     return (
         <React.Fragment>
             <div className="kanban-board-scroll-container" aria-hidden="true">
@@ -49,7 +51,7 @@ function TaskSkeleton({ tasksPerColumn = 2 }) {
                 </div>
             </div>
 
-            <div className="project-switch-container" aria-hidden="true">
+            <div className="project-switch-container" aria-hidden={!hasInteractiveNav}>
                 <div className="current-project-card task-skeleton-project-card">
                     <div className="project-card-left">
                         <div className="project-title-header">
@@ -78,14 +80,41 @@ function TaskSkeleton({ tasksPerColumn = 2 }) {
                     </div>
                 </div>
 
-                <div className="project-nav-buttons">
-                    <div className="btn-nav-project task-skeleton-nav-btn">
-                        <span className="task-skeleton-box" style={{ width: '16px', height: '16px', borderRadius: '4px' }} />
+                {hasInteractiveNav ? (
+                    <div className="project-nav-buttons">
+                        <button
+                            type="button"
+                            className="btn-nav-project"
+                            onClick={onPrevProject}
+                            title="Previous Project"
+                            aria-label="Previous Project"
+                        >
+                            <svg viewBox="0 0 24 24" width="22" height="22">
+                                <path d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z" />
+                            </svg>
+                        </button>
+                        <button
+                            type="button"
+                            className="btn-nav-project"
+                            onClick={onNextProject}
+                            title="Next Project"
+                            aria-label="Next Project"
+                        >
+                            <svg viewBox="0 0 24 24" width="22" height="22">
+                                <path d="M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z" />
+                            </svg>
+                        </button>
                     </div>
-                    <div className="btn-nav-project task-skeleton-nav-btn">
-                        <span className="task-skeleton-box" style={{ width: '16px', height: '16px', borderRadius: '4px' }} />
+                ) : (
+                    <div className="project-nav-buttons">
+                        <div className="btn-nav-project task-skeleton-nav-btn">
+                            <span className="task-skeleton-box" style={{ width: '16px', height: '16px', borderRadius: '4px' }} />
+                        </div>
+                        <div className="btn-nav-project task-skeleton-nav-btn">
+                            <span className="task-skeleton-box" style={{ width: '16px', height: '16px', borderRadius: '4px' }} />
+                        </div>
                     </div>
-                </div>
+                )}
             </div>
         </React.Fragment>
     );

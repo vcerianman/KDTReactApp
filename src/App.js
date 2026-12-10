@@ -1,10 +1,11 @@
 import React, { Suspense, lazy } from 'react';
-import { createBrowserRouter, RouterProvider, Link } from 'react-router-dom';
+import { createBrowserRouter, RouterProvider, Link, Outlet } from 'react-router-dom';
 import { QueryClientProvider } from '@tanstack/react-query';
 import queryClient from './queryClient';
 import logo from './logo.svg';
 import './App.css';
 import NavBar from './NavBar';
+import AiChat from './AiChat';
 
 // Lazy-loaded route
 const Home = lazy(() => import('./Home'));
@@ -264,98 +265,113 @@ const withSuspense = (Component) => (
   </Suspense>
 );
 
+// Root layout rendering active route plus persistent global AiChat widget
+function RootLayout() {
+  return (
+    <React.Fragment>
+      <Outlet />
+      <AiChat />
+    </React.Fragment>
+  );
+}
+
 const router = createBrowserRouter([
   {
-    path: "/",
-    element: <MainApp />,
-  },
-  {
-    path: "/home",
-    element: withSuspense(Home),
-  },
-  {
-    path: "/login",
-    element: withSuspense(Login),
-  },
-  {
-    path: "/signup",
-    element: withSuspense(SignUp),
-  },
-  {
-    path: "/sign-up",
-    element: withSuspense(SignUp),
-  },
-  {
-    path: "/profile",
-    element: withSuspense(Profile),
-  },
-  {
-    path: "/profile/:id",
-    element: withSuspense(Profile),
-  },
-  {
-    path: "/users",
-    element: withSuspense(Users),
-  },
-  {
-    path: "/projects",
-    element: withSuspense(Projects),
-  },
-  {
-    path: "/settings",
-    element: withSuspense(Settings),
-  },
-  {
-    path: "/terms",
-    element: withSuspense(Terms),
-  },
-  {
-    path: "/tasks",
-    element: withSuspense(Task),
-  },
-  {
-    path: "/create-projects",
-    element: withSuspense(CreateProjects),
-  },
-  {
-    path: "/create-project",
-    element: withSuspense(CreateProjects),
-  },
-  {
-    path: "/create-tasks",
-    element: withSuspense(CreateTasks),
-  },
-  {
-    path: "/create-task",
-    element: withSuspense(CreateTasks),
-  },
-  {
-    path: "/example",
-    element: withSuspense(Example),
-  },
-  {
-    path: "/admin",
-    element: withSuspense(AdminPanel),
-  },
-  {
-    path: "/communication",
-    element: withSuspense(Communication),
-  },
-  {
-    path: "/help",
-    element: withSuspense(Help),
-  },
-  {
-    path: "/report",
-    element: withSuspense(Report),
-  },
-  {
-    path: "/appeal",
-    element: withSuspense(Appeal),
-  },
-  {
-    path: "/forgot-password",
-    element: withSuspense(Forgotpassword),
+    element: <RootLayout />,
+    children: [
+      {
+        path: "/",
+        element: <MainApp />,
+      },
+      {
+        path: "/home",
+        element: withSuspense(Home),
+      },
+      {
+        path: "/login",
+        element: withSuspense(Login),
+      },
+      {
+        path: "/signup",
+        element: withSuspense(SignUp),
+      },
+      {
+        path: "/sign-up",
+        element: withSuspense(SignUp),
+      },
+      {
+        path: "/profile",
+        element: withSuspense(Profile),
+      },
+      {
+        path: "/profile/:id",
+        element: withSuspense(Profile),
+      },
+      {
+        path: "/users",
+        element: withSuspense(Users),
+      },
+      {
+        path: "/projects",
+        element: withSuspense(Projects),
+      },
+      {
+        path: "/settings",
+        element: withSuspense(Settings),
+      },
+      {
+        path: "/terms",
+        element: withSuspense(Terms),
+      },
+      {
+        path: "/tasks",
+        element: withSuspense(Task),
+      },
+      {
+        path: "/create-projects",
+        element: withSuspense(CreateProjects),
+      },
+      {
+        path: "/create-project",
+        element: withSuspense(CreateProjects),
+      },
+      {
+        path: "/create-tasks",
+        element: withSuspense(CreateTasks),
+      },
+      {
+        path: "/create-task",
+        element: withSuspense(CreateTasks),
+      },
+      {
+        path: "/example",
+        element: withSuspense(Example),
+      },
+      {
+        path: "/admin",
+        element: withSuspense(AdminPanel),
+      },
+      {
+        path: "/communication",
+        element: withSuspense(Communication),
+      },
+      {
+        path: "/help",
+        element: withSuspense(Help),
+      },
+      {
+        path: "/report",
+        element: withSuspense(Report),
+      },
+      {
+        path: "/appeal",
+        element: withSuspense(Appeal),
+      },
+      {
+        path: "/forgot-password",
+        element: withSuspense(Forgotpassword),
+      },
+    ],
   },
 ]);
 

@@ -35,23 +35,155 @@ function getPriorityRank(priority) {
     return PRIORITY_ORDER[p] || 5;
 }
 
-// Header Section (Title & Search Bar)
-function TasksHeader({ searchQuery, onSearchChange }) {
+// Parse comma-separated usernames (stripping optional leading @)
+function parseUsernameTokens(input) {
+    return String(input || '')
+        .split(',')
+        .map(part => part.trim().replace(/^@+/, '').toLowerCase())
+        .filter(Boolean);
+}
+
+// Append selected username cleanly to an existing comma-separated field
+function appendUsernameToField(currentValue, usernameToAdd) {
+    const clean = String(usernameToAdd || '').trim().replace(/^@+/, '');
+    if (!clean) return currentValue || '';
+    const trimmedCurrent = String(currentValue || '').trim();
+    if (!trimmedCurrent) return clean;
+
+    const existingTokens = parseUsernameTokens(trimmedCurrent);
+    if (existingTokens.includes(clean.toLowerCase())) {
+        return currentValue;
+    }
+
+    const withoutTrailingComma = trimmedCurrent.replace(/,\s*$/, '');
+    return `${withoutTrailingComma}, ${clean}`;
+}
+
+// Normalize a task's due date / date range into YYYY-MM-DD for range comparison
+function parseTaskDueDateKey(rawDate) {
+    if (!rawDate) return null;
+    const str = String(rawDate).trim();
+    if (!str || str.toLowerCase() === 'dd/mm/yyyy' || str.toLowerCase() === 'no due date') {
+        return null;
+    }
+
+    if (str.includes(' - ')) {
+        const parts = str.split(' - ');
+        return parseTaskDueDateKey(parts[parts.length - 1] || parts[0]);
+    }
+
+    const isoPrefixMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (isoPrefixMatch) {
+        return `${isoPrefixMatch[1]}-${isoPrefixMatch[2]}-${isoPrefixMatch[3]}`;
+    }
+
+    const dmyMatch = str.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    if (dmyMatch) {
+        const dd = String(dmyMatch[1]).padStart(2, '0');
+        const mm = String(dmyMatch[2]).padStart(2, '0');
+        const yyyy = dmyMatch[3];
+        return `${yyyy}-${mm}-${dd}`;
+    }
+
+    const parsed = new Date(str);
+    if (!isNaN(parsed.getTime())) {
+        const yyyy = parsed.getFullYear();
+        const mm = String(parsed.getMonth() + 1).padStart(2, '0');
+        const dd = String(parsed.getDate()).padStart(2, '0');
+        return `${yyyy}-${mm}-${dd}`;
+    }
+
+    return null;
+}
+
+// Check if a task matches the active Sort/Filter modal criteria
+function doesTaskMatchSortFilter(task, sortFilter) {
+    if (!sortFilter) return true;
+
+    const assignerTokens = parseUsernameTokens(sortFilter.assigner);
+    if (assignerTokens.length > 0) {
+        const taskAssignerVals = [
+            task.assigner,
+            task.raw?.assigner,
+            task.raw?.createdBy
+        ]
+            .flatMap(val => String(val || '').split(','))
+            .map(v => v.trim().replace(/^@+/, '').toLowerCase())
+            .filter(Boolean);
+
+        const matchesAssigner = taskAssignerVals.some(val =>
+            assignerTokens.some(tok => val === tok || val.includes(tok))
+        );
+        if (!matchesAssigner) return false;
+    }
+
+    const assigneeTokens = parseUsernameTokens(sortFilter.assignee);
+    if (assigneeTokens.length > 0) {
+        const taskAssigneeVals = [
+            task.assignedTo,
+            task.assignee,
+            task.raw?.assignedTo,
+            task.raw?.assignee
+        ]
+            .flatMap(val => String(val || '').split(','))
+            .map(v => v.trim().replace(/^@+/, '').toLowerCase())
+            .filter(Boolean);
+
+        const matchesAssignee = taskAssigneeVals.some(val =>
+            assigneeTokens.some(tok => val === tok || val.includes(tok))
+        );
+        if (!matchesAssignee) return false;
+    }
+
+    if (sortFilter.priority && sortFilter.priority !== 'ALL') {
+        if ((task.priority || '').toUpperCase() !== sortFilter.priority.toUpperCase()) {
+            return false;
+        }
+    }
+
+    if (sortFilter.dueFrom || sortFilter.dueTo) {
+        const taskDateKey = parseTaskDueDateKey(
+            task.dueDate || task.dates || task.raw?.dueDate || task.raw?.due_date || task.raw?.deadline
+        );
+        if (!taskDateKey) return false;
+        if (sortFilter.dueFrom && taskDateKey < sortFilter.dueFrom) return false;
+        if (sortFilter.dueTo && taskDateKey > sortFilter.dueTo) return false;
+    }
+
+    return true;
+}
+
+// Header Section (Title, Search Bar & Sort Button)
+function TasksHeader({ searchQuery, onSearchChange, isSortActive, onSortButtonClick }) {
     return (
         <div className="tasks-header-row">
             <h1 className="page-title">My Great Tasks</h1>
-            <div className="search-container tasks-search">
-                <svg className="search-icon" viewBox="0 0 24 24" width="14" height="14">
-                    <path d="M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z" />
-                </svg>
-                <input
-                    type="text"
-                    className="top-search-input"
-                    id="taskSearchInput"
-                    placeholder="Search tasks..."
-                    value={searchQuery}
-                    onChange={(e) => onSearchChange(e.target.value)}
-                />
+            <div className="tasks-header-controls">
+                <div className="search-container tasks-search">
+                    <svg className="search-icon" viewBox="0 0 24 24" width="14" height="14">
+                        <path d="M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z" />
+                    </svg>
+                    <input
+                        type="text"
+                        className="top-search-input"
+                        id="taskSearchInput"
+                        placeholder="Search tasks..."
+                        value={searchQuery}
+                        onChange={(e) => onSearchChange(e.target.value)}
+                    />
+                </div>
+                <button
+                    type="button"
+                    className={`btn-tasks-sort${isSortActive ? ' active' : ''}`}
+                    onClick={onSortButtonClick}
+                    title={isSortActive ? 'Cancel sort' : 'Sort tasks'}
+                    aria-label={isSortActive ? 'Cancel sort' : 'Sort tasks'}
+                    aria-pressed={isSortActive}
+                >
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
+                        <path d="M3 18h6v-2H3v2zM3 6v2h18V6H3zm0 7h12v-2H3v2z" />
+                    </svg>
+                </button>
             </div>
         </div>
     );
@@ -294,7 +426,7 @@ function StatusColumnCard({
 }
 
 // 4 Columns Kanban Board with Drag & Drop Insertion
-function KanbanBoard({ currentProject, searchQuery, onTaskAction, onTaskClick, onTaskDrop }) {
+function KanbanBoard({ currentProject, searchQuery, activeSortFilter, onTaskAction, onTaskClick, onTaskDrop }) {
     const query = searchQuery.toLowerCase().trim();
 
     // Drag and drop state
@@ -302,11 +434,12 @@ function KanbanBoard({ currentProject, searchQuery, onTaskAction, onTaskClick, o
     const [draggedCardHeight, setDraggedCardHeight] = useState(80);
     const [dragOverInfo, setDragOverInfo] = useState(null); // { columnKey, index }
 
-    // Filter tasks by live search query
+    // Filter tasks by live search query and active sort filter
     const projectTasks = currentProject ? currentProject.tasks || [] : [];
     const filteredTasks = projectTasks.filter(task => {
+        if (!doesTaskMatchSortFilter(task, activeSortFilter)) return false;
         if (!query) return true;
-        const searchCorpus = `${task.title} ${task.priority} ${task.assigner} ${task.status} ${task.dates}`.toLowerCase();
+        const searchCorpus = `${task.title} ${task.priority} ${task.assigner} ${task.assignedTo || ''} ${task.status} ${task.dates}`.toLowerCase();
         return searchCorpus.includes(query);
     });
 
@@ -554,9 +687,22 @@ function toInputDateString(val) {
     return '';
 }
 
-// Assignee User Picker Modal
-function AssigneeSelectModal({ isOpen, onClose, users, onSelectUser }) {
+// Assignee / Assigner User Picker Modal (reusable, matches CreateTasks UserSelectModal)
+function AssigneeSelectModal({
+    isOpen,
+    onClose,
+    users,
+    loading = false,
+    title = 'Select Assignee',
+    onSelectUser
+}) {
     const [searchQuery, setSearchQuery] = useState('');
+
+    useEffect(() => {
+        if (isOpen) {
+            setSearchQuery('');
+        }
+    }, [isOpen]);
 
     useEffect(() => {
         const handleKeyDown = (e) => {
@@ -585,7 +731,7 @@ function AssigneeSelectModal({ isOpen, onClose, users, onSelectUser }) {
         <div className="members-modal-overlay assignee-modal-overlay" onClick={onClose}>
             <div className="members-modal-card" onClick={(e) => e.stopPropagation()}>
                 <div className="members-modal-header">
-                    <h3 className="members-modal-title">Select Assignee</h3>
+                    <h3 className="members-modal-title">{title}</h3>
                     <div className="members-header-right">
                         <div className="members-search-box">
                             <svg className="members-search-icon" viewBox="0 0 24 24">
@@ -607,13 +753,16 @@ function AssigneeSelectModal({ isOpen, onClose, users, onSelectUser }) {
                 </div>
 
                 <div className="members-list-scroll">
-                    {filteredUsers.length > 0 ? (
+                    {loading ? (
+                        <div className="members-empty-text">Loading users...</div>
+                    ) : filteredUsers.length > 0 ? (
                         filteredUsers.map((u) => (
                             <div
                                 key={u.id}
                                 className="member-item-row"
                                 style={{ cursor: 'pointer' }}
                                 onClick={() => onSelectUser(u)}
+                                title={`Select @${u.username || u.fullname}`}
                             >
                                 <img
                                     src={resolveUserAvatar(u)}
@@ -628,6 +777,16 @@ function AssigneeSelectModal({ isOpen, onClose, users, onSelectUser }) {
                                     <span className="member-fullname">{u.fullname}</span>
                                     <span className="member-username">@{u.username}</span>
                                 </div>
+                                <button
+                                    type="button"
+                                    className="btn-select-member"
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        onSelectUser(u);
+                                    }}
+                                >
+                                    Select
+                                </button>
                             </div>
                         ))
                     ) : (
@@ -636,6 +795,229 @@ function AssigneeSelectModal({ isOpen, onClose, users, onSelectUser }) {
                 </div>
             </div>
         </div>
+    );
+}
+
+// Sort Tasks Modal Component
+function SortTasksModal({
+    isOpen,
+    onClose,
+    onApplySort,
+    users,
+    loadingUsers,
+    onEnsureUsersLoaded
+}) {
+    const [assigner, setAssigner] = useState('');
+    const [assignee, setAssignee] = useState('');
+    const [priority, setPriority] = useState('ALL');
+    const [dueFrom, setDueFrom] = useState('');
+    const [dueTo, setDueTo] = useState('');
+    const [userLookupField, setUserLookupField] = useState(null); // 'assigner' | 'assignee' | null
+
+    useEffect(() => {
+        const handleKeyDown = (e) => {
+            if (e.key === 'Escape' && isOpen) {
+                if (userLookupField) {
+                    setUserLookupField(null);
+                } else {
+                    onClose();
+                }
+            }
+        };
+        document.addEventListener('keydown', handleKeyDown);
+        return () => {
+            document.removeEventListener('keydown', handleKeyDown);
+        };
+    }, [isOpen, onClose, userLookupField]);
+
+    if (!isOpen) return null;
+
+    const handleOpenLookup = (field) => {
+        setUserLookupField(field);
+        if (onEnsureUsersLoaded) {
+            onEnsureUsersLoaded();
+        }
+    };
+
+    const handleSelectUser = (user) => {
+        const pickedUsername = user.username || user.fullname || '';
+        if (userLookupField === 'assigner') {
+            setAssigner(prev => appendUsernameToField(prev, pickedUsername));
+        } else if (userLookupField === 'assignee') {
+            setAssignee(prev => appendUsernameToField(prev, pickedUsername));
+        }
+        setUserLookupField(null);
+    };
+
+    const handleSubmit = (e) => {
+        e.preventDefault();
+        onApplySort({
+            assigner: assigner.trim(),
+            assignee: assignee.trim(),
+            priority,
+            dueFrom,
+            dueTo
+        });
+    };
+
+    return (
+        <React.Fragment>
+            <div
+                className="members-modal-overlay"
+                id="sortModalOverlay"
+                onClick={(e) => {
+                    if (e.target.id === 'sortModalOverlay') {
+                        onClose();
+                    }
+                }}
+            >
+                <div className="sort-modal-card" onClick={(e) => e.stopPropagation()}>
+                    <div className="task-modal-header">
+                        <h2 className="task-modal-title">Sort by</h2>
+                        <button
+                            type="button"
+                            className="task-modal-close-btn"
+                            aria-label="Close"
+                            onClick={onClose}
+                        >
+                            <svg viewBox="0 0 24 24" width="22" height="22" stroke="currentColor" strokeWidth="2.5" fill="none" strokeLinecap="round" strokeLinejoin="round">
+                                <line x1="18" y1="6" x2="6" y2="18" />
+                                <line x1="6" y1="6" x2="18" y2="18" />
+                            </svg>
+                        </button>
+                    </div>
+
+                    <hr className="task-modal-divider" />
+
+                    <form onSubmit={handleSubmit}>
+                        <div className="sort-modal-body">
+                            {/* Assigner */}
+                            <div className="sort-modal-field-group">
+                                <label htmlFor="sortAssignerInput" className="sort-modal-field-label">Assigner:</label>
+                                <div className="task-modal-input-with-button">
+                                    <input
+                                        type="text"
+                                        id="sortAssignerInput"
+                                        className="task-modal-input"
+                                        placeholder="Username (@KDT,...)"
+                                        value={assigner}
+                                        onChange={(e) => setAssigner(e.target.value)}
+                                    />
+                                    <button
+                                        type="button"
+                                        className="btn-search-user task-modal-search-btn"
+                                        onClick={() => handleOpenLookup('assigner')}
+                                        title="Search and select assigner"
+                                        aria-label="Search and select assigner"
+                                    >
+                                        <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+                                            <path d="M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z" />
+                                        </svg>
+                                    </button>
+                                </div>
+                            </div>
+
+                            {/* Assignee */}
+                            <div className="sort-modal-field-group">
+                                <label htmlFor="sortAssigneeInput" className="sort-modal-field-label">Assignee:</label>
+                                <div className="task-modal-input-with-button">
+                                    <input
+                                        type="text"
+                                        id="sortAssigneeInput"
+                                        className="task-modal-input"
+                                        placeholder="Username (@Khang,...)"
+                                        value={assignee}
+                                        onChange={(e) => setAssignee(e.target.value)}
+                                    />
+                                    <button
+                                        type="button"
+                                        className="btn-search-user task-modal-search-btn"
+                                        onClick={() => handleOpenLookup('assignee')}
+                                        title="Search and select assignee"
+                                        aria-label="Search and select assignee"
+                                    >
+                                        <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+                                            <path d="M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z" />
+                                        </svg>
+                                    </button>
+                                </div>
+                            </div>
+
+                            {/* Priority */}
+                            <div className="sort-modal-field-group">
+                                <label htmlFor="sortPrioritySelect" className="sort-modal-field-label">Priority:</label>
+                                <select
+                                    id="sortPrioritySelect"
+                                    className="task-modal-select"
+                                    value={priority}
+                                    onChange={(e) => setPriority(e.target.value)}
+                                >
+                                    <option value="ALL">ALL</option>
+                                    <option value="URGENT">URGENT</option>
+                                    <option value="HIGH">HIGH</option>
+                                    <option value="MEDIUM">MEDIUM</option>
+                                    <option value="LOW">LOW</option>
+                                </select>
+                            </div>
+
+                            {/* Due Date (2 timeframes) */}
+                            <div className="sort-modal-field-group">
+                                <span className="sort-modal-field-label">Due Date:</span>
+                                <div className="task-modal-form-row">
+                                    <div className="task-modal-form-col">
+                                        <label htmlFor="sortDueFromInput" className="sort-modal-sublabel">From:</label>
+                                        <input
+                                            type="date"
+                                            id="sortDueFromInput"
+                                            className="task-modal-input"
+                                            value={dueFrom}
+                                            onChange={(e) => setDueFrom(e.target.value)}
+                                        />
+                                    </div>
+                                    <div className="task-modal-form-col">
+                                        <label htmlFor="sortDueToInput" className="sort-modal-sublabel">To:</label>
+                                        <input
+                                            type="date"
+                                            id="sortDueToInput"
+                                            className="task-modal-input"
+                                            value={dueTo}
+                                            onChange={(e) => setDueTo(e.target.value)}
+                                        />
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div className="sort-modal-footer">
+                            <button
+                                type="button"
+                                className="btn-sort-cancel"
+                                onClick={onClose}
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                type="submit"
+                                className="btn-sort-apply"
+                            >
+                                Sort
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+
+            {Boolean(userLookupField) && (
+                <AssigneeSelectModal
+                    isOpen={Boolean(userLookupField)}
+                    onClose={() => setUserLookupField(null)}
+                    users={users}
+                    loading={loadingUsers}
+                    title={userLookupField === 'assigner' ? 'Select Assigner' : 'Select Assignee'}
+                    onSelectUser={handleSelectUser}
+                />
+            )}
+        </React.Fragment>
     );
 }
 
@@ -1151,19 +1533,129 @@ function NewTaskFooter({ onOpenMembers, currentProjectId }) {
     );
 }
 
-// Data fetch function for TanStack Query
+// Fetch a single project's metadata, full tasks, and involved users
+async function fetchSingleProjectData(projId, uname, { throwOnAllFailed = false } = {}) {
+    if (!projId) return null;
+
+    let projFetchFailed = false;
+    let tasksFetchFailed = false;
+
+    const [projResResult, taskResResult, pUsersResResult] = await Promise.allSettled([
+        request.get(`/api/projects/${projId}`),
+        request.get(`/api/projects/${projId}/tasks`),
+        request.get(`/api/users?projectId=${projId}`)
+    ]);
+
+    let projData = null;
+    if (projResResult.status === 'fulfilled') {
+        const projRes = projResResult.value;
+        projData = projRes?.data || projRes;
+    } else {
+        projFetchFailed = true;
+        console.error(`Failed to fetch project info for ${projId}:`, projResResult.reason);
+    }
+
+    let taskList = [];
+    if (taskResResult.status === 'fulfilled') {
+        const taskRes = taskResResult.value;
+        taskList = Array.isArray(taskRes) ? taskRes : (taskRes && Array.isArray(taskRes.data) ? taskRes.data : []);
+    } else {
+        tasksFetchFailed = true;
+        console.error(`Failed to fetch tasks for project ${projId}:`, taskResResult.reason);
+    }
+
+    if (throwOnAllFailed && projFetchFailed && tasksFetchFailed) {
+        throw new Error(`Failed to fetch project ${projId} and its tasks`);
+    }
+
+    const formattedTasks = taskList.map(t => {
+        const datesFormatted = t.dates || (t.start_date && t.end_date
+            ? `${t.start_date} - ${t.end_date}`
+            : (t.startDate && t.endDate
+                ? `${t.startDate} - ${t.endDate}`
+                : (t.dates || '')));
+
+        const rawDue = t.dueDate || t.due_date || t.deadline || t.endDate || t.end_date || '';
+
+        return {
+            id: String(t.id || t._id || Math.random()),
+            title: t.title || t.name || 'Task',
+            priority: (t.priority || 'MEDIUM').toUpperCase(),
+            assigner: t.assigner || t.assignee || t.createdBy || t.assignedTo || uname || 'KDT',
+            desc: t.desc || t.description || '',
+            status: (t.status || 'TODO').toUpperCase(),
+            dates: datesFormatted,
+            assignedTo: t.assignedTo || t.assignee || t.assigner || uname || 'Unassigned',
+            dueDate: rawDue || datesFormatted || '',
+            raw: t
+        };
+    });
+
+    // Initially sort tasks by priority: URGENT -> HIGH -> MEDIUM -> LOW
+    formattedTasks.sort((a, b) => getPriorityRank(a.priority) - getPriorityRank(b.priority));
+
+    const pDatesFormatted = projData?.dates || (projData?.start_date && projData?.end_date
+        ? `${projData.start_date} - ${projData.end_date}`
+        : (projData?.startDate && projData?.endDate
+            ? `${projData.startDate} - ${projData.endDate}`
+            : ''));
+
+    let pUsers = [];
+    if (pUsersResResult.status === 'fulfilled') {
+        const pUsersRes = pUsersResResult.value;
+        const uList = Array.isArray(pUsersRes) ? pUsersRes : (pUsersRes && Array.isArray(pUsersRes.data) ? pUsersRes.data : []);
+        if (uList && uList.length > 0) {
+            pUsers = uList.map(u => ({
+                id: String(u.id || u._id || Math.random()),
+                fullname: u.full_name || u.fullName || u.fullname || u.name || u.username || 'User',
+                username: u.username || '',
+                image: resolveUserAvatar(u)
+            }));
+        }
+    } else {
+        console.error(`Failed to fetch project users for project ${projId} (/api/users?projectId=${projId}):`, pUsersResResult.reason);
+    }
+
+    if (pUsers.length === 0) {
+        if (projData?.users && Array.isArray(projData.users) && projData.users.length > 0) {
+            pUsers = projData.users.map(u => (typeof u === 'object' && u !== null ? { ...u, image: resolveUserAvatar(u) } : u));
+        } else {
+            pUsers = [
+                { id: '0', fullname: 'No one', username: 'No one', image: DEFAULT_AVATAR_URL }
+            ];
+        }
+    }
+
+    return {
+        id: String(projData?.id || projId),
+        title: projData?.title || projData?.name || `Project ${projId}`,
+        desc: projData?.description || projData?.desc || '',
+        status: (projData?.status || 'ACTIVE').toUpperCase(),
+        dates: pDatesFormatted,
+        owner: projData?.owner || projData?.createdBy || 'KDT',
+        users: pUsers,
+        tasks: formattedTasks
+    };
+}
+
+// Initial data fetch for TanStack Query: loads only the user's project IDs + the first selected project
 async function fetchTasksPageData(currentUser) {
     const userId = currentUser?.id;
     const uname = currentUser?.username;
+    const loadEpoch = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
     if (!userId || userId === "?") {
         return {
             currentUser: currentUser || { id: "?", fullname: "?", username: "?", image: DEFAULT_AVATAR_URL },
-            projects: []
+            projectIds: [],
+            initialProjectId: null,
+            initialIndex: 0,
+            projects: [],
+            loadEpoch
         };
     }
 
-    // 2. Fetch user's project IDs via GET /api/users/{ID}
+    // 1. Fetch user's project IDs via GET /api/users/{ID}
     let userData = null;
     try {
         const userRes = await request.get(`/api/users/${userId}`);
@@ -1176,148 +1668,91 @@ async function fetchTasksPageData(currentUser) {
         ? userData.projects
         : (Array.isArray(currentUser.projects) ? currentUser.projects : []);
 
-    const userProjectIds = rawUserProjects
-        .map(item => String(typeof item === 'object' && item !== null ? (item.id || item.projectId) : item))
-        .filter(Boolean);
+    const seenProjectIds = new Set();
+    const userProjectIds = [];
+    const rawProjectEntries = [];
+    rawUserProjects.forEach(item => {
+        const pId = String(typeof item === 'object' && item !== null ? (item.id || item.projectId) : item).trim();
+        if (pId && !seenProjectIds.has(pId)) {
+            seenProjectIds.add(pId);
+            userProjectIds.push(pId);
+            rawProjectEntries.push({
+                id: pId,
+                title: typeof item === 'object' && item !== null ? (item.title || item.name || '') : ''
+            });
+        }
+    });
 
     // Check if the user is attempting to access a specific project directly by link
     const urlParams = new URLSearchParams(window.location.search);
     const targetProjectId = urlParams.get('projectId') || urlParams.get('project');
 
-    let isUnauthorized = false;
     if (targetProjectId) {
         const cleanTarget = String(targetProjectId).toLowerCase().trim();
         const isAffiliated = userProjectIds.some(pId => pId.toLowerCase().trim() === cleanTarget);
         if (!isAffiliated) {
-            isUnauthorized = true;
-            // The project will not load if the user is not affiliated
             return {
                 currentUser,
+                projectIds: [],
+                initialProjectId: null,
+                initialIndex: 0,
                 projects: [],
                 unauthorized: true,
-                requestedProjectId: targetProjectId
+                requestedProjectId: targetProjectId,
+                loadEpoch
             };
         }
     }
 
-    // Only load projects the user is affiliated with
-    const projectIds = userProjectIds;
-
-    if (projectIds.length === 0) {
+    if (userProjectIds.length === 0) {
         return {
             currentUser,
+            projectIds: [],
+            initialProjectId: null,
+            initialIndex: 0,
             projects: [],
             unauthorized: false,
-            requestedProjectId: targetProjectId
+            requestedProjectId: targetProjectId,
+            loadEpoch
         };
     }
 
-    // 3. For each project ID, fetch project info & tasks in parallel
-    const projectPromises = projectIds.map(async (item) => {
-        const projId = typeof item === 'object' && item !== null ? (item.id || item.projectId) : item;
-        if (!projId) return null;
-
-        try {
-            // Fetch project metadata
-            let projData = null;
-            try {
-                const projRes = await request.get(`/api/projects/${projId}`);
-                projData = projRes?.data || projRes;
-            } catch (pErr) {
-                console.error(`Failed to fetch project info for ${projId}:`, pErr);
-            }
-
-            // Fetch project tasks via GET /api/projects/{projId}/tasks
-            let taskList = [];
-            try {
-                const taskRes = await request.get(`/api/projects/${projId}/tasks`);
-                taskList = Array.isArray(taskRes) ? taskRes : (taskRes && Array.isArray(taskRes.data) ? taskRes.data : []);
-            } catch (tErr) {
-                console.error(`Failed to fetch tasks for project ${projId}:`, tErr);
-            }
-
-            const formattedTasks = taskList.map(t => {
-                const datesFormatted = t.dates || (t.start_date && t.end_date
-                    ? `${t.start_date} - ${t.end_date}`
-                    : (t.startDate && t.endDate
-                        ? `${t.startDate} - ${t.endDate}`
-                        : (t.dates || '')));
-
-                const rawDue = t.dueDate || t.due_date || t.deadline || t.endDate || t.end_date || '';
-
-                return {
-                    id: String(t.id || t._id || Math.random()),
-                    title: t.title || t.name || 'Task',
-                    priority: (t.priority || 'MEDIUM').toUpperCase(),
-                    assigner: t.assigner || t.assignee || t.createdBy || t.assignedTo || uname || 'KDT',
-                    desc: t.desc || t.description || '',
-                    status: (t.status || 'TODO').toUpperCase(),
-                    dates: datesFormatted,
-                    assignedTo: t.assignedTo || t.assignee || t.assigner || uname || 'Unassigned',
-                    dueDate: rawDue || datesFormatted || '',
-                    raw: t
-                };
-            });
-
-            // Initially sort tasks by priority: URGENT -> HIGH -> MEDIUM -> LOW
-            formattedTasks.sort((a, b) => getPriorityRank(a.priority) - getPriorityRank(b.priority));
-
-            const pDatesFormatted = projData?.dates || (projData?.start_date && projData?.end_date
-                ? `${projData.start_date} - ${projData.end_date}`
-                : (projData?.startDate && projData?.endDate
-                    ? `${projData.startDate} - ${projData.endDate}`
-                    : ''));
-
-            // Fetch users involved in this project via GET /api/users?projectId={ID}
-            let pUsers = [];
-            try {
-                const pUsersRes = await request.get(`/api/users?projectId=${projId}`);
-                const uList = Array.isArray(pUsersRes) ? pUsersRes : (pUsersRes && Array.isArray(pUsersRes.data) ? pUsersRes.data : []);
-                if (uList && uList.length > 0) {
-                    pUsers = uList.map(u => ({
-                        id: String(u.id || u._id || Math.random()),
-                        fullname: u.full_name || u.fullName || u.fullname || u.name || u.username || 'User',
-                        username: u.username || '',
-                        image: resolveUserAvatar(u)
-                    }));
-                }
-            } catch (uErr) {
-                console.error(`Failed to fetch project users for project ${projId} (/api/users?projectId=${projId}):`, uErr);
-            }
-
-            // If empty or error
-            if (pUsers.length === 0) {
-                if (projData?.users && Array.isArray(projData.users) && projData.users.length > 0) {
-                    pUsers = projData.users.map(u => (typeof u === 'object' && u !== null ? { ...u, image: resolveUserAvatar(u) } : u));
-                } else {
-                    pUsers = [
-                        { id: '0', fullname: 'No one', username: 'No one', image: DEFAULT_AVATAR_URL }
-                    ];
-                }
-            }
-
-            return {
-                id: String(projData?.id || projId),
-                title: projData?.title || projData?.name || `Project ${projId}`,
-                desc: projData?.description || projData?.desc || '',
-                status: (projData?.status || 'ACTIVE').toUpperCase(),
-                dates: pDatesFormatted,
-                owner: projData?.owner || projData?.createdBy || 'KDT',
-                users: pUsers,
-                tasks: formattedTasks
-            };
-        } catch (err) {
-            console.error(`Failed to process project ${projId}:`, err);
-            return null;
+    // 2. Determine which single project will be selected first
+    let initialIndex = 0;
+    if (targetProjectId) {
+        const cleanTarget = String(targetProjectId).toLowerCase().trim();
+        const matchedIdx = userProjectIds.findIndex(pId => pId.toLowerCase().trim() === cleanTarget);
+        if (matchedIdx !== -1) {
+            initialIndex = matchedIdx;
         }
-    });
+    } else {
+        const searchParam = urlParams.get('search');
+        if (searchParam) {
+            const cleanSearch = String(searchParam).toLowerCase().trim();
+            const matchedIdx = rawProjectEntries.findIndex(entry =>
+                entry.id.toLowerCase().trim() === cleanSearch ||
+                (entry.title && entry.title.toLowerCase().includes(cleanSearch))
+            );
+            if (matchedIdx !== -1) {
+                initialIndex = matchedIdx;
+            }
+        }
+    }
 
-    const loadedProjects = (await Promise.all(projectPromises)).filter(Boolean);
+    const initialProjectId = userProjectIds[initialIndex];
+
+    // 3. Load ONLY the first selected project (full tasks, info, and users)
+    const initialProject = await fetchSingleProjectData(initialProjectId, uname, { throwOnAllFailed: true });
+
     return {
         currentUser,
-        projects: loadedProjects,
-        unauthorized: isUnauthorized,
-        requestedProjectId: targetProjectId
+        projectIds: userProjectIds,
+        initialProjectId,
+        initialIndex,
+        projects: initialProject ? [initialProject] : [],
+        unauthorized: false,
+        requestedProjectId: targetProjectId,
+        loadEpoch
     };
 }
 
@@ -1346,11 +1781,23 @@ function TaskContent() {
     });
     const [actionLoadingId, setActionLoadingId] = useState(null);
     const [globalUsers, setGlobalUsers] = useState([]);
+    const [loadingGlobalUsers, setLoadingGlobalUsers] = useState(false);
+
+    // Sort / Filter Modal State
+    const [isSortModalOpen, setIsSortModalOpen] = useState(false);
+    const [activeSortFilter, setActiveSortFilter] = useState(null);
+    const [sortModalResetKey, setSortModalResetKey] = useState(0);
 
     // Active Project Index & ID tracking
     const [currentProjectIndex, setCurrentProjectIndex] = useState(0);
     const [selectedProjectId, setSelectedProjectId] = useState(null);
     const initialSyncDoneRef = useRef(false);
+    const lastUrlProjectIdRef = useRef(null);
+
+    // Progressive / adjacent project loading state
+    const inFlightProjectKeysRef = useRef(new Set());
+    const [failedProjectIds, setFailedProjectIds] = useState({});
+    const currentLoadEpochRef = useRef(null);
 
     // Live Search Query State
     const [searchQuery, setSearchQuery] = useState(searchParams.get('search') || '');
@@ -1387,37 +1834,161 @@ function TaskContent() {
         onReload: handleTasksReload
     });
 
+    const projectIds = useMemo(() => data?.projectIds || [], [data?.projectIds]);
     const projects = useMemo(() => data?.projects || [], [data?.projects]);
+    const loadEpoch = data?.loadEpoch || 'init';
+    currentLoadEpochRef.current = loadEpoch;
+
     const targetUrlProjectId = searchParams.get('projectId') || searchParams.get('project');
     const isUnauthorized = Boolean(
         data?.unauthorized ||
         (!loading && targetUrlProjectId && (
-            projects.length === 0 || !projects.some(p => String(p.id).toLowerCase().trim() === String(targetUrlProjectId).toLowerCase().trim())
+            projectIds.length === 0 || !projectIds.some(id => String(id).toLowerCase().trim() === String(targetUrlProjectId).toLowerCase().trim())
         ))
     );
 
-    // Active project determined safely by selectedProjectId or fallback index
-    const currentProject = useMemo(() => {
-        if (!projects || projects.length === 0) return null;
-        if (selectedProjectId) {
-            const found = projects.find(p => String(p.id) === String(selectedProjectId));
-            if (found) return found;
+    const activeProjectId = useMemo(() => {
+        if (projectIds.length === 0) return null;
+        if (selectedProjectId && projectIds.some(id => String(id) === String(selectedProjectId))) {
+            return String(selectedProjectId);
         }
-        return projects[currentProjectIndex] || projects[0];
-    }, [projects, selectedProjectId, currentProjectIndex]);
+        if (data?.initialProjectId && projectIds.some(id => String(id) === String(data.initialProjectId))) {
+            return String(data.initialProjectId);
+        }
+        return String(projectIds[0]);
+    }, [projectIds, selectedProjectId, data?.initialProjectId]);
+
+    const activeProjectIndex = useMemo(() => {
+        if (projectIds.length === 0) return 0;
+        if (activeProjectId) {
+            const idx = projectIds.findIndex(id => String(id) === String(activeProjectId));
+            if (idx !== -1) return idx;
+        }
+        return Math.max(0, Math.min(currentProjectIndex, projectIds.length - 1));
+    }, [projectIds, activeProjectId, currentProjectIndex]);
+
+    // Active project determined strictly by activeProjectId (null while still fetching)
+    const currentProject = useMemo(() => {
+        if (!projects || projects.length === 0 || !activeProjectId) return null;
+        return projects.find(p => String(p.id) === String(activeProjectId)) || null;
+    }, [projects, activeProjectId]);
+
+    // Load a single project by ID and merge into query cache without blocking other UI
+    const loadSingleProject = useCallback(async (projId, epoch) => {
+        if (!projId || !currentUser || currentUser.id === '?') return;
+        const cleanId = String(projId);
+        const flightKey = `${epoch}:${cleanId}`;
+
+        if (inFlightProjectKeysRef.current.has(flightKey)) return;
+
+        const existingData = client.getQueryData(taskQueryKey);
+        if (!existingData || existingData.loadEpoch !== epoch) return;
+        if (existingData.projects?.some(p => String(p.id) === cleanId)) return;
+
+        inFlightProjectKeysRef.current.add(flightKey);
+        setFailedProjectIds(prev => {
+            if (!prev[flightKey]) return prev;
+            const next = { ...prev };
+            delete next[flightKey];
+            return next;
+        });
+
+        try {
+            const loadedProject = await fetchSingleProjectData(cleanId, currentUser.username, { throwOnAllFailed: true });
+            if (!loadedProject) {
+                if (currentLoadEpochRef.current === epoch) {
+                    setFailedProjectIds(prev => ({ ...prev, [flightKey]: true }));
+                }
+                return;
+            }
+
+            client.setQueryData(taskQueryKey, (old) => {
+                if (!old || old.loadEpoch !== epoch) return old;
+                const prevProjects = Array.isArray(old.projects) ? old.projects : [];
+                if (prevProjects.some(p => String(p.id) === String(loadedProject.id))) {
+                    return old;
+                }
+                return {
+                    ...old,
+                    projects: [...prevProjects, loadedProject]
+                };
+            });
+        } catch (err) {
+            console.error(`Failed to load project ${cleanId}:`, err);
+            if (currentLoadEpochRef.current === epoch) {
+                setFailedProjectIds(prev => ({ ...prev, [flightKey]: true }));
+            }
+        } finally {
+            inFlightProjectKeysRef.current.delete(flightKey);
+        }
+    }, [client, taskQueryKey, currentUser]);
+
+    // After the active project is loaded & displayed, load 3 adjacent projects: 2 right (+1, +2) and 1 left (-1).
+    // When navigating via btn-nav-project, ensure the target project (if unloaded) loads first, then load its missing adjacent projects.
+    useEffect(() => {
+        if (loading || isUnauthorized || !data || projectIds.length === 0) return;
+
+        const epoch = data.loadEpoch;
+        const total = projectIds.length;
+        const safeIdx = Math.max(0, Math.min(activeProjectIndex, total - 1));
+        const activeId = projectIds[safeIdx];
+        if (!activeId) return;
+
+        const loadedIdSet = new Set(projects.map(p => String(p.id)));
+
+        // If active project isn't loaded yet, load ONLY it first so it displays ASAP
+        if (!loadedIdSet.has(String(activeId))) {
+            const flightKey = `${epoch}:${String(activeId)}`;
+            if (!failedProjectIds[flightKey]) {
+                loadSingleProject(activeId, epoch);
+            }
+            return;
+        }
+
+        if (total <= 1) return;
+
+        // 2 for right (+1, +2) and 1 for left (-1)
+        const adjacentIndices = [
+            (safeIdx + 1) % total,
+            (safeIdx + 2) % total,
+            (safeIdx - 1 + total) % total
+        ];
+
+        const uniqueAdjacentIds = [];
+        const seenIds = new Set([String(activeId)]);
+        adjacentIndices.forEach((idx) => {
+            const adjId = projectIds[idx];
+            if (adjId != null) {
+                const strId = String(adjId);
+                if (!seenIds.has(strId)) {
+                    seenIds.add(strId);
+                    uniqueAdjacentIds.push(strId);
+                }
+            }
+        });
+
+        uniqueAdjacentIds.forEach((adjId) => {
+            const flightKey = `${epoch}:${adjId}`;
+            if (!loadedIdSet.has(adjId) && !failedProjectIds[flightKey]) {
+                loadSingleProject(adjId, epoch);
+            }
+        });
+    }, [loading, isUnauthorized, data, projectIds, projects, activeProjectIndex, failedProjectIds, loadSingleProject]);
 
     // Switch to Previous Project
     const handlePrevProject = () => {
-        if (!projects || projects.length === 0) return;
-        const currentIdx = projects.findIndex(p => String(p.id) === String(currentProject?.id));
-        const prevIdx = currentIdx > 0 ? currentIdx - 1 : projects.length - 1;
-        const targetProj = projects[prevIdx];
-        if (targetProj) {
-            setSelectedProjectId(targetProj.id);
+        if (!projectIds || projectIds.length === 0) return;
+        const currentIdx = projectIds.findIndex(id => String(id) === String(activeProjectId));
+        const safeIdx = currentIdx !== -1 ? currentIdx : 0;
+        const prevIdx = safeIdx > 0 ? safeIdx - 1 : projectIds.length - 1;
+        const targetProjId = projectIds[prevIdx];
+        if (targetProjId) {
+            lastUrlProjectIdRef.current = String(targetProjId);
+            setSelectedProjectId(String(targetProjId));
             setCurrentProjectIndex(prevIdx);
             setSearchParams(prev => {
                 const next = new URLSearchParams(prev);
-                next.set('projectId', String(targetProj.id));
+                next.set('projectId', String(targetProjId));
                 return next;
             }, { replace: true });
         }
@@ -1425,16 +1996,18 @@ function TaskContent() {
 
     // Switch to Next Project
     const handleNextProject = () => {
-        if (!projects || projects.length === 0) return;
-        const currentIdx = projects.findIndex(p => String(p.id) === String(currentProject?.id));
-        const nextIdx = currentIdx < projects.length - 1 ? currentIdx + 1 : 0;
-        const targetProj = projects[nextIdx];
-        if (targetProj) {
-            setSelectedProjectId(targetProj.id);
+        if (!projectIds || projectIds.length === 0) return;
+        const currentIdx = projectIds.findIndex(id => String(id) === String(activeProjectId));
+        const safeIdx = currentIdx !== -1 ? currentIdx : 0;
+        const nextIdx = safeIdx < projectIds.length - 1 ? safeIdx + 1 : 0;
+        const targetProjId = projectIds[nextIdx];
+        if (targetProjId) {
+            lastUrlProjectIdRef.current = String(targetProjId);
+            setSelectedProjectId(String(targetProjId));
             setCurrentProjectIndex(nextIdx);
             setSearchParams(prev => {
                 const next = new URLSearchParams(prev);
-                next.set('projectId', String(targetProj.id));
+                next.set('projectId', String(targetProjId));
                 return next;
             }, { replace: true });
         }
@@ -1589,47 +2162,59 @@ function TaskContent() {
 
     // Handle initial search and projectId query parameters without resetting on data mutations
     useEffect(() => {
-        if (!projects || projects.length === 0) return;
+        if (!projectIds || projectIds.length === 0) return;
 
         const projectIdParam = searchParams.get('projectId') || searchParams.get('project');
 
         if (!initialSyncDoneRef.current) {
             initialSyncDoneRef.current = true;
-            if (projectIdParam) {
-                const target = String(projectIdParam).toLowerCase().trim();
-                const matchedIdx = projects.findIndex(p =>
-                    String(p.id).toLowerCase().trim() === target ||
-                    String(p.title).toLowerCase().trim() === target
-                );
-                if (matchedIdx !== -1) {
-                    setCurrentProjectIndex(matchedIdx);
-                    setSelectedProjectId(projects[matchedIdx].id);
-                    return;
-                }
-            }
+            lastUrlProjectIdRef.current = projectIdParam ? String(projectIdParam) : null;
 
             const searchParam = searchParams.get('search');
             if (searchParam) {
                 setSearchQuery(searchParam);
-                const searchTarget = String(searchParam).toLowerCase().trim();
-                const matchedIdx = projects.findIndex(p =>
-                    String(p.title).toLowerCase().includes(searchTarget) ||
-                    String(p.id).toLowerCase().trim() === searchTarget
+            }
+
+            if (projectIdParam) {
+                const target = String(projectIdParam).toLowerCase().trim();
+                const matchedIdx = projectIds.findIndex(id =>
+                    String(id).toLowerCase().trim() === target
                 );
                 if (matchedIdx !== -1) {
                     setCurrentProjectIndex(matchedIdx);
-                    setSelectedProjectId(projects[matchedIdx].id);
+                    setSelectedProjectId(String(projectIds[matchedIdx]));
                     return;
                 }
             }
 
-            setSelectedProjectId(projects[0].id);
-            setCurrentProjectIndex(0);
+            const initialIdx = typeof data?.initialIndex === 'number'
+                ? Math.max(0, Math.min(data.initialIndex, projectIds.length - 1))
+                : 0;
+            setSelectedProjectId(String(data?.initialProjectId || projectIds[initialIdx]));
+            setCurrentProjectIndex(initialIdx);
+            return;
         }
-    }, [searchParams, projects]);
 
-    // Fetch global users for Edit Members prompt
+        // Handle external URL query changes (e.g. clicking a link or browser back/forward)
+        const normalizedUrlProj = projectIdParam ? String(projectIdParam) : null;
+        if (normalizedUrlProj !== lastUrlProjectIdRef.current) {
+            lastUrlProjectIdRef.current = normalizedUrlProj;
+            if (normalizedUrlProj) {
+                const target = normalizedUrlProj.toLowerCase().trim();
+                const matchedIdx = projectIds.findIndex(id =>
+                    String(id).toLowerCase().trim() === target
+                );
+                if (matchedIdx !== -1) {
+                    setCurrentProjectIndex(matchedIdx);
+                    setSelectedProjectId(String(projectIds[matchedIdx]));
+                }
+            }
+        }
+    }, [searchParams, projectIds, data?.initialIndex, data?.initialProjectId]);
+
+    // Fetch global users for Edit Members & Sort user lookup prompts
     const fetchGlobalUsers = useCallback(async () => {
+        setLoadingGlobalUsers(true);
         setModalConfig(prev => prev.isEditMode ? { ...prev, loading: true } : prev);
         try {
             const data = await request.get('/api/users');
@@ -1668,9 +2253,39 @@ function TaskContent() {
             setGlobalUsers(defaultList);
             setModalConfig(prev => prev.isEditMode ? { ...prev, users: defaultList, loading: false } : prev);
         } finally {
+            setLoadingGlobalUsers(false);
             setModalConfig(prev => ({ ...prev, loading: false }));
         }
     }, []);
+
+    const handleEnsureUsersLoaded = useCallback(() => {
+        if (globalUsers.length === 0 && !loadingGlobalUsers) {
+            fetchGlobalUsers();
+        }
+    }, [globalUsers.length, loadingGlobalUsers, fetchGlobalUsers]);
+
+    const isSortActive = Boolean(activeSortFilter);
+
+    const handleSortButtonClick = () => {
+        if (isSortActive) {
+            setActiveSortFilter(null);
+            setSortModalResetKey(prev => prev + 1);
+            return;
+        }
+        setIsSortModalOpen(true);
+    };
+
+    const handleApplySort = (criteria) => {
+        const hasFilter = Boolean(
+            (criteria.assigner && criteria.assigner.trim()) ||
+            (criteria.assignee && criteria.assignee.trim()) ||
+            (criteria.priority && criteria.priority !== 'ALL') ||
+            criteria.dueFrom ||
+            criteria.dueTo
+        );
+        setActiveSortFilter(hasFilter ? criteria : null);
+        setIsSortModalOpen(false);
+    };
 
     const handleOpenGlobalMembers = () => {
         setModalConfig({
@@ -1778,6 +2393,22 @@ function TaskContent() {
     };
 
     const currentProjectUserIds = (currentProject?.users || []).map(u => String(u.id));
+    const activeFlightKey = activeProjectId ? `${loadEpoch}:${String(activeProjectId)}` : null;
+    const isSelectedProjectFailed = Boolean(
+        !loading &&
+        !isUnauthorized &&
+        activeProjectId &&
+        !currentProject &&
+        activeFlightKey &&
+        failedProjectIds[activeFlightKey]
+    );
+    const isSelectedProjectLoading = Boolean(
+        !loading &&
+        !isUnauthorized &&
+        activeProjectId &&
+        !currentProject &&
+        !isSelectedProjectFailed
+    );
 
     return (
         <div className={`tasks-page-wrapper${isDark ? ' dark-mode' : ''}`}>
@@ -1800,6 +2431,19 @@ function TaskContent() {
                 <TasksHeader
                     searchQuery={searchQuery}
                     onSearchChange={setSearchQuery}
+                    isSortActive={isSortActive}
+                    onSortButtonClick={handleSortButtonClick}
+                />
+
+                {/* Sort By Modal */}
+                <SortTasksModal
+                    key={sortModalResetKey}
+                    isOpen={isSortModalOpen}
+                    onClose={() => setIsSortModalOpen(false)}
+                    onApplySort={handleApplySort}
+                    users={globalUsers && globalUsers.length > 0 ? globalUsers : (currentProject?.users || [])}
+                    loadingUsers={loadingGlobalUsers}
+                    onEnsureUsersLoaded={handleEnsureUsersLoaded}
                 />
 
                 {/* Error or Timeout State with Centered Reload Button */}
@@ -1839,12 +2483,27 @@ function TaskContent() {
                             </p>
                         </div>
                     </div>
+                ) : isSelectedProjectFailed ? (
+                    <div className="tasks-reload-center-box">
+                        <ReloadButton
+                            onReload={() => loadSingleProject(activeProjectId, loadEpoch)}
+                            isLoading={false}
+                            title="Reload project tasks"
+                        />
+                    </div>
+                ) : isSelectedProjectLoading ? (
+                    <TaskSkeleton
+                        tasksPerColumn={2}
+                        onPrevProject={handlePrevProject}
+                        onNextProject={handleNextProject}
+                    />
                 ) : (
                     <React.Fragment>
                         {/* 4 Status Column Cards with Sideways Scrollbar & Vertical Scrollbars */}
                         <KanbanBoard
                             currentProject={currentProject}
                             searchQuery={searchQuery}
+                            activeSortFilter={activeSortFilter}
                             onTaskAction={handleTaskAction}
                             onTaskClick={setSelectedTask}
                             onTaskDrop={handleTaskDrop}
