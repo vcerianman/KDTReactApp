@@ -36,11 +36,24 @@ export default function AiChat({ userImg, theme }) {
 
     const userAvatar = userImg || resolveUserAvatar(currentUser, DEFAULT_AVATAR_URL);
 
+    const pathname = String(location.pathname || '').toLowerCase().replace(/\/+$/, '') || '/';
+    const isAuthScreen = pathname === '/login' || pathname === '/signup' || pathname === '/sign-up';
+    const isLoggedIn = Boolean(currentUser && currentUser.id && currentUser.id !== '?');
+    const userStatus = String(currentUser?.status || '').toUpperCase();
+    const isBanned = Boolean(
+        userStatus.includes('BLOCK') ||
+        userStatus.includes('BAN') ||
+        userStatus === 'DEACTIVATED' ||
+        currentUser?.blocked === true ||
+        currentUser?.banned === true
+    );
+    const shouldShowChat = isLoggedIn && !isAuthScreen && !isBanned;
+
     useEffect(() => {
-        if (isChatVisible) {
+        if (shouldShowChat && isChatVisible) {
             bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
         }
-    }, [messages, isChatVisible, loading]);
+    }, [messages, isChatVisible, loading, shouldShowChat]);
 
     const handleSendReply = async (e) => {
         e.preventDefault();
@@ -111,6 +124,10 @@ export default function AiChat({ userImg, theme }) {
             setLoading(false);
         }
     };
+
+    if (!shouldShowChat) {
+        return null;
+    }
 
     return (
         <div
