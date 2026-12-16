@@ -177,7 +177,16 @@
 
 .profile-page-wrapper .vote-buttons {
     display: flex;
+    align-items: center;
     gap: 8px;
+}
+
+.profile-page-wrapper .vote-pct-text {
+    font-size: 12px;
+    font-weight: 700;
+    min-width: 34px;
+    text-align: right;
+    line-height: 1;
 }
 
 .profile-page-wrapper .vote-btn {

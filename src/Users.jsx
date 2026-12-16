@@ -56,7 +56,7 @@ function UserCard({ user }) {
     const downvotes = user.downvotes ?? 0;
     const total = upvotes + downvotes;
 
-    // Default to 50% if no votes have been cast
+    // Percentage remains based on likes vs dislikes
     const upPct = total > 0 ? (upvotes / total) * 100 : 50;
     const downPct = total > 0 ? (downvotes / total) * 100 : 50;
     const displayPct = Math.round(upPct);
@@ -204,13 +204,14 @@ function UsersList({ users, searchQuery, category, error, loading, onReload }) {
         return fullName.includes(query) || username.includes(query) || role.includes(query) || status.includes(query);
     });
 
-    // 2. Sort users by reputation upvote percentage descending (highest percentage top)
+    // 2. Sort users by reputation upvote percentage descending, breaking ties by reputationScore
     const sortedUsers = [...filteredUsers].sort((a, b) => {
         const totalA = (a.upvotes || 0) + (a.downvotes || 0);
         const totalB = (b.upvotes || 0) + (b.downvotes || 0);
         const pctA = totalA > 0 ? (a.upvotes / totalA) * 100 : 50;
         const pctB = totalB > 0 ? (b.upvotes / totalB) * 100 : 50;
-        return pctB - pctA;
+        if (pctB !== pctA) return pctB - pctA;
+        return (b.reputationScore ?? ((b.upvotes || 0) - (b.downvotes || 0))) - (a.reputationScore ?? ((a.upvotes || 0) - (a.downvotes || 0)));
     });
 
     return (
@@ -257,12 +258,19 @@ function Users() {
                         const uid = String(u.id || u._id || Math.random());
                         let upvotes = 0;
                         let downvotes = 0;
+                        let reputationScore = 0;
+                        let myVote = 0;
 
                         try {
                             const repRes = await request.get(`/api/users/${uid}/reputation`);
                             const rd = repRes?.data || repRes;
                             upvotes = Number(rd?.upvotes ?? rd?.likes ?? rd?.up ?? 0);
                             downvotes = Number(rd?.downvotes ?? rd?.dislikes ?? rd?.down ?? 0);
+                            const rawScore = rd?.reputationScore ?? rd?.reputation_score;
+                            reputationScore = rawScore !== undefined && rawScore !== null
+                                ? Number(rawScore)
+                                : (upvotes - downvotes);
+                            myVote = Number(rd?.myVote ?? rd?.my_vote ?? rd?.vote_type ?? 0);
                         } catch (repErr) {
                             console.error(`Failed to fetch reputation for user ${uid}:`, repErr);
                         }
@@ -275,7 +283,9 @@ function Users() {
                             status: u.status || 'Active',
                             image: resolveUserAvatar(u),
                             upvotes,
-                            downvotes
+                            downvotes,
+                            reputationScore,
+                            myVote
                         };
                     })
                 );

@@ -20,6 +20,22 @@ const INITIAL_MESSAGES = [
 const MAX_CLIENT_HISTORY = 4;
 const MAX_INPUT_CHARS = 280;
 
+const GENERIC_FALLBACK_REPLIES = [
+    "I couldn't quite understand the question, could you please rephrase it?",
+    "I'm not sure what you meant there, can you give me a bit more detail?",
+    "Could you try asking that in a slightly different way so I can help?",
+    "I didn't catch that clearly, can you clarify what you're looking for on Taskflow?",
+    "Sorry, I couldn't process that right now, could you try wording it differently?"
+];
+
+function pickRandomFallbackReply() {
+    return GENERIC_FALLBACK_REPLIES[Math.floor(Math.random() * GENERIC_FALLBACK_REPLIES.length)];
+}
+
+function isInternalServerError(text) {
+    return String(text || '').toLowerCase().includes('internal server error');
+}
+
 export default function AiChat({ userImg, theme }) {
     const [isChatVisible, setIsChatVisible] = useState(true);
     const [input, setInput] = useState('');
@@ -95,26 +111,41 @@ export default function AiChat({ userImg, theme }) {
                 userRole: currentUser?.role || 'USER'
             });
             const data = res?.data || res || {};
+            const rawReply = data.reply;
+            const hasInternalErr =
+                isInternalServerError(data.error) ||
+                isInternalServerError(data.message) ||
+                isInternalServerError(rawReply);
 
             setMessages((prev) => [
                 ...prev,
                 {
                     id: `ai-${Date.now()}`,
                     role: 'assistant',
-                    content: data.reply || 'How can I help you navigate Taskflow?',
-                    route: data.route || null,
-                    routeLabel: data.routeLabel || null,
+                    content: hasInternalErr || !rawReply
+                        ? pickRandomFallbackReply()
+                        : rawReply,
+                    route: hasInternalErr ? null : (data.route || null),
+                    routeLabel: hasInternalErr ? null : (data.routeLabel || null),
                     isSeed: false
                 }
             ]);
         } catch (err) {
-            const serverMsg = err?.response?.data?.error;
+            const status = err?.response?.status;
+            const serverErrMsg = err?.response?.data?.error || err?.response?.data?.message || '';
+            const shouldUseGenericFallback =
+                !err?.response ||
+                status >= 500 ||
+                isInternalServerError(serverErrMsg) ||
+                isInternalServerError(err?.message) ||
+                !serverErrMsg;
+
             setMessages((prev) => [
                 ...prev,
                 {
                     id: `ai-err-${Date.now()}`,
                     role: 'assistant',
-                    content: serverMsg || 'Sorry, the assistant is temporarily unavailable. Please try again.',
+                    content: shouldUseGenericFallback ? pickRandomFallbackReply() : serverErrMsg,
                     route: null,
                     routeLabel: null,
                     isSeed: false

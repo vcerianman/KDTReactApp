@@ -24,7 +24,8 @@ function ProfileHeader({ profile, onOpenStats, targetUserId, loggedInUserId }) {
     const [localVoteState, setLocalVoteState] = useState({
         upvotes: 0,
         downvotes: 0,
-        myVote: null
+        reputationScore: 0,
+        myVote: 0
     });
 
     useEffect(() => {
@@ -47,10 +48,15 @@ function ProfileHeader({ profile, onOpenStats, targetUserId, loggedInUserId }) {
         queryFn: async () => {
             const res = await request.get(`/api/users/${targetUserId}/reputation`);
             const d = res?.data || res;
+            const upvotes = Number(d?.upvotes ?? d?.likes ?? d?.up ?? 0);
+            const downvotes = Number(d?.downvotes ?? d?.dislikes ?? d?.down ?? 0);
+            const rawScore = d?.reputationScore ?? d?.reputation_score;
+            const rawMyVote = d?.myVote ?? d?.my_vote ?? d?.vote_type ?? 0;
             return {
-                upvotes: Number(d?.upvotes ?? d?.likes ?? d?.up ?? 0),
-                downvotes: Number(d?.downvotes ?? d?.dislikes ?? d?.down ?? 0),
-                myVote: d?.myVote ?? d?.my_vote ?? d?.vote_type ?? null
+                upvotes,
+                downvotes,
+                reputationScore: rawScore !== undefined && rawScore !== null ? Number(rawScore) : (upvotes - downvotes),
+                myVote: Number(rawMyVote || 0)
             };
         },
         enabled: Boolean(targetUserId),
@@ -62,6 +68,7 @@ function ProfileHeader({ profile, onOpenStats, targetUserId, loggedInUserId }) {
             setLocalVoteState({
                 upvotes: repData.upvotes,
                 downvotes: repData.downvotes,
+                reputationScore: repData.reputationScore,
                 myVote: repData.myVote
             });
         }
@@ -69,28 +76,42 @@ function ProfileHeader({ profile, onOpenStats, targetUserId, loggedInUserId }) {
 
     const upvotes = localVoteState.upvotes;
     const downvotes = localVoteState.downvotes;
-    const userVote = localVoteState.myVote === 1 ? 'up' : localVoteState.myVote === -1 ? 'down' : null;
+    const myVoteCount = Number(localVoteState.myVote || 0);
+    const userVote = myVoteCount > 0 ? 'up' : myVoteCount < 0 ? 'down' : null;
 
     const total = upvotes + downvotes;
     const upPct = total > 0 ? (upvotes / total) * 100 : 50;
     const downPct = total > 0 ? (downvotes / total) * 100 : 50;
+    const displayPct = Math.round(upPct);
 
-    const applyVoteLocally = (newVoteType) => {
+    let pctColor = '#ef4444';
+    if (upPct >= 70) {
+        pctColor = '#22c55e';
+    } else if (upPct >= 41) {
+        pctColor = '#eab308';
+    }
+
+    const applyVoteLocally = (delta) => {
         setLocalVoteState((prev) => {
+            const prevVote = Number(prev.myVote || 0);
+            const nextVote = prevVote + Number(delta);
+            const prevScore = Number(prev.reputationScore ?? (prev.upvotes - prev.downvotes));
+            const nextScore = prevScore + Number(delta);
+
             let u = prev.upvotes;
             let d = prev.downvotes;
-            const currentVote = prev.myVote;
 
-            if (currentVote === 1) u = Math.max(0, u - 1);
-            if (currentVote === -1) d = Math.max(0, d - 1);
+            if (prevVote > 0 && nextVote <= 0) u = Math.max(0, u - 1);
+            else if (prevVote <= 0 && nextVote > 0) u += 1;
 
-            if (newVoteType === 1) u += 1;
-            if (newVoteType === -1) d += 1;
+            if (prevVote < 0 && nextVote >= 0) d = Math.max(0, d - 1);
+            else if (prevVote >= 0 && nextVote < 0) d += 1;
 
             return {
                 upvotes: u,
                 downvotes: d,
-                myVote: newVoteType
+                reputationScore: nextScore,
+                myVote: nextVote
             };
         });
     };
@@ -99,16 +120,26 @@ function ProfileHeader({ profile, onOpenStats, targetUserId, loggedInUserId }) {
     const voteMutation = useMutation({
         mutationFn: (voteType) =>
             request.post(`/api/users/${targetUserId}/vote`, { voteType: Number(voteType) }),
+        onSuccess: (res) => {
+            const d = res?.data || res;
+            if (d && (d.likes !== undefined || d.upvotes !== undefined || d.reputationScore !== undefined || d.myVote !== undefined)) {
+                const u = Number(d.upvotes ?? d.likes ?? d.up ?? 0);
+                const dv = Number(d.downvotes ?? d.dislikes ?? d.down ?? 0);
+                const rawScore = d.reputationScore ?? d.reputation_score;
+                const nextRep = {
+                    upvotes: u,
+                    downvotes: dv,
+                    reputationScore: rawScore !== undefined && rawScore !== null ? Number(rawScore) : (u - dv),
+                    myVote: Number(d.myVote ?? d.my_vote ?? d.vote_type ?? 0)
+                };
+                client.setQueryData(['profileReputation', targetUserId], nextRep);
+                setLocalVoteState(nextRep);
+            }
+        },
         onSettled: () => client.invalidateQueries({ queryKey: ['profileReputation', targetUserId] })
     });
 
-    // ── DELETE /api/users/{targetUserId}/vote ────────────────────────────────
-    const unvoteMutation = useMutation({
-        mutationFn: () => request.delete(`/api/users/${targetUserId}/vote`),
-        onSettled: () => client.invalidateQueries({ queryKey: ['profileReputation', targetUserId] })
-    });
-
-    const isBusy = voteMutation.isPending || unvoteMutation.isPending;
+    const isBusy = voteMutation.isPending;
     const isSelf = loggedInUserId && targetUserId && String(loggedInUserId) === String(targetUserId);
 
     const handleUpvote = (e) => {
@@ -116,13 +147,8 @@ function ProfileHeader({ profile, onOpenStats, targetUserId, loggedInUserId }) {
         e.stopPropagation();
         if (isBusy || isSelf) return;
 
-        if (userVote === 'up') {
-            applyVoteLocally(null);
-            unvoteMutation.mutate();
-        } else {
-            applyVoteLocally(1);
-            voteMutation.mutate(1);
-        }
+        applyVoteLocally(1);
+        voteMutation.mutate(1);
     };
 
     const handleDownvote = (e) => {
@@ -130,13 +156,8 @@ function ProfileHeader({ profile, onOpenStats, targetUserId, loggedInUserId }) {
         e.stopPropagation();
         if (isBusy || isSelf) return;
 
-        if (userVote === 'down') {
-            applyVoteLocally(null);
-            unvoteMutation.mutate();
-        } else {
-            applyVoteLocally(-1);
-            voteMutation.mutate(-1);
-        }
+        applyVoteLocally(-1);
+        voteMutation.mutate(-1);
     };
 
     return (
@@ -215,7 +236,7 @@ function ProfileHeader({ profile, onOpenStats, targetUserId, loggedInUserId }) {
                                     type="button"
                                     className={`vote-btn vote-btn-up ${userVote === 'up' ? 'active' : ''}`}
                                     onClick={handleUpvote}
-                                    title="Upvote"
+                                    title="Upvote (+1)"
                                     aria-label="Upvote"
                                     disabled={isBusy}
                                 >
@@ -225,7 +246,7 @@ function ProfileHeader({ profile, onOpenStats, targetUserId, loggedInUserId }) {
                                     type="button"
                                     className={`vote-btn vote-btn-down ${userVote === 'down' ? 'active' : ''}`}
                                     onClick={handleDownvote}
-                                    title="Downvote"
+                                    title="Downvote (-1)"
                                     aria-label="Downvote"
                                     disabled={isBusy}
                                 >
@@ -234,14 +255,20 @@ function ProfileHeader({ profile, onOpenStats, targetUserId, loggedInUserId }) {
                             </div>
                         )}
 
-                        {/* Always visible: reputation bar & counts */}
+                        {/* Always visible: 1 bar with 3 values (upvote value, downvote value, percent) */}
                         <div className="vote-bar-row">
                             <span className="vote-count vote-count-up">+{upvotes}</span>
-                            <div className="vote-bar" title={`${upvotes} upvotes / ${downvotes} downvotes`}>
+                            <div
+                                className="vote-bar"
+                                title={`${upvotes} upvotes / ${downvotes} downvotes (${displayPct}%)`}
+                            >
                                 <div className="vote-bar-up" style={{ width: `${upPct}%` }} />
                                 <div className="vote-bar-down" style={{ width: `${downPct}%` }} />
                             </div>
                             <span className="vote-count vote-count-down">-{downvotes}</span>
+                            <span className="vote-pct-text" style={{ color: pctColor }}>
+                                {displayPct}%
+                            </span>
                         </div>
                     </div>
                 </div>
