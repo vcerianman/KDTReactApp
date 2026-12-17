@@ -774,10 +774,26 @@
     transition: all 0.15s ease;
 }
 
-.tasks-page-wrapper .btn-add-members:hover {
+.tasks-page-wrapper .btn-add-members:hover:not(:disabled) {
     background-color: #e4e7ea;
     border-color: #555555;
     color: #111111;
+}
+
+.tasks-page-wrapper .btn-add-members:disabled {
+    border-color: #c5c7ca;
+    color: #a0a4a8;
+    background-color: #eceef0;
+    cursor: not-allowed;
+    opacity: 0.65;
+}
+
+.tasks-page-wrapper.dark-mode .btn-add-members:disabled {
+    border-color: #3a3e44;
+    color: #6b7075;
+    background-color: #26292d;
+    cursor: not-allowed;
+    opacity: 0.65;
 }
 
 .tasks-page-wrapper .btn-assign-task {

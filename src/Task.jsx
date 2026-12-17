@@ -1509,8 +1509,342 @@ function GlobalUsersModal({
     );
 }
 
+// Helper to parse a project's startDate and dueDate into YYYY-MM-DD strings
+function parseProjectStartAndDueDates(project) {
+    if (!project) return { startDate: '', dueDate: '' };
+    const raw = project.raw || project;
+    let startDate = toInputDateString(project.startDate || raw?.startDate || raw?.start_date || '');
+    let dueDate = toInputDateString(project.dueDate || raw?.dueDate || raw?.due_date || raw?.endDate || raw?.end_date || '');
+
+    if ((!startDate || !dueDate) && project.dates && String(project.dates).includes(' - ')) {
+        const parts = String(project.dates).split(' - ');
+        if (!startDate && parts[0]) startDate = toInputDateString(parts[0]);
+        if (!dueDate && parts[1]) dueDate = toInputDateString(parts[1]);
+    }
+    return { startDate, dueDate };
+}
+
+// Edit Project Modal Component (Owner / ADMIN / GOD only)
+function EditProjectModal({
+    isOpen,
+    project,
+    onClose,
+    onProjectUpdated,
+    users = [],
+    loadingUsers = false,
+    onEnsureUsersLoaded,
+    onShowToast
+}) {
+    const [title, setTitle] = useState('');
+    const [desc, setDesc] = useState('');
+    const [status, setStatus] = useState('ACTIVE');
+    const [owner, setOwner] = useState('');
+    const [startDate, setStartDate] = useState('');
+    const [dueDate, setDueDate] = useState('');
+    const [isSaving, setIsSaving] = useState(false);
+    const [isOwnerPickerOpen, setIsOwnerPickerOpen] = useState(false);
+
+    useEffect(() => {
+        if (isOpen && project) {
+            const parsedDates = parseProjectStartAndDueDates(project);
+            setTitle(project.title || project.name || '');
+            setDesc(project.desc || project.description || '');
+            setStatus((project.status || 'ACTIVE').toUpperCase());
+            const ownerVal = typeof project.owner === 'object' && project.owner !== null
+                ? (project.owner.username || project.owner.fullname || project.owner.name || '')
+                : String(project.owner || '');
+            setOwner(ownerVal.replace(/^@+/, ''));
+            setStartDate(parsedDates.startDate);
+            setDueDate(parsedDates.dueDate);
+            setIsOwnerPickerOpen(false);
+        }
+    }, [isOpen, project]);
+
+    useEffect(() => {
+        const handleKeyDown = (e) => {
+            if (e.key === 'Escape' && isOpen) {
+                if (isOwnerPickerOpen) {
+                    setIsOwnerPickerOpen(false);
+                } else {
+                    onClose();
+                }
+            }
+        };
+        document.addEventListener('keydown', handleKeyDown);
+        return () => {
+            document.removeEventListener('keydown', handleKeyDown);
+        };
+    }, [isOpen, onClose, isOwnerPickerOpen]);
+
+    if (!isOpen || !project) return null;
+
+    const handleOpenOwnerLookup = () => {
+        setIsOwnerPickerOpen(true);
+        if (onEnsureUsersLoaded) {
+            onEnsureUsersLoaded();
+        }
+    };
+
+    const handleSave = async (e) => {
+        e.preventDefault();
+        const trimmedTitle = title.trim();
+        if (!trimmedTitle) {
+            if (onShowToast) onShowToast('Project title cannot be empty!', 'error');
+            return;
+        }
+
+        const origDates = parseProjectStartAndDueDates(project);
+        const origTitle = String(project.title || project.name || '').trim();
+        const origDesc = String(project.desc || project.description || '').trim();
+        const origStatus = String(project.status || 'ACTIVE').toUpperCase();
+        const origOwner = (typeof project.owner === 'object' && project.owner !== null
+            ? (project.owner.username || project.owner.fullname || project.owner.name || '')
+            : String(project.owner || '')
+        ).replace(/^@+/, '').trim();
+
+        const nextDesc = desc.trim();
+        const nextStatus = String(status || 'ACTIVE').toUpperCase();
+        const nextOwner = owner.trim().replace(/^@+/, '');
+        const nextStartDate = toInputDateString(startDate);
+        const nextDueDate = toInputDateString(dueDate);
+
+        const payload = {
+            name: trimmedTitle !== origTitle ? trimmedTitle : null,
+            description: nextDesc !== origDesc ? nextDesc : null,
+            status: nextStatus !== origStatus ? nextStatus : null,
+            owner: nextOwner !== origOwner ? nextOwner : null,
+            startDate: nextStartDate !== origDates.startDate ? (nextStartDate || null) : null,
+            dueDate: nextDueDate !== origDates.dueDate ? (nextDueDate || null) : null
+        };
+
+        setIsSaving(true);
+        try {
+            let updatedRes = null;
+            try {
+                updatedRes = await request.put(`/api/projects/${project.id}`, payload);
+            } catch (putErr) {
+                try {
+                    updatedRes = await request.patch(`/api/projects/${project.id}`, payload);
+                } catch (patchErr) {
+                    throw putErr || patchErr;
+                }
+            }
+
+            const updatedDatesStr = nextStartDate && nextDueDate
+                ? `${nextStartDate} - ${nextDueDate}`
+                : (project.dates || '');
+
+            const updatedProject = {
+                ...project,
+                title: trimmedTitle,
+                desc: nextDesc,
+                status: nextStatus,
+                owner: nextOwner || project.owner,
+                startDate: nextStartDate,
+                dueDate: nextDueDate,
+                dates: updatedDatesStr,
+                raw: {
+                    ...(project.raw || {}),
+                    ...(updatedRes?.data || updatedRes || {}),
+                    name: trimmedTitle,
+                    title: trimmedTitle,
+                    description: nextDesc,
+                    status: nextStatus,
+                    owner: nextOwner || project.owner,
+                    startDate: nextStartDate || null,
+                    dueDate: nextDueDate || null
+                }
+            };
+
+            if (onProjectUpdated) {
+                onProjectUpdated(updatedProject);
+            }
+            if (onShowToast) {
+                onShowToast('Project updated successfully!', 'success');
+            }
+            onClose();
+        } catch (err) {
+            console.error(`Failed to update project ${project.id}:`, err);
+            const errMsg = err?.response?.data?.message || err?.message || 'Failed to update project. Please try again.';
+            if (onShowToast) {
+                onShowToast(errMsg, 'error');
+            }
+        } finally {
+            setIsSaving(false);
+        }
+    };
+
+    return (
+        <React.Fragment>
+            <div
+                className="members-modal-overlay"
+                id="editProjectModalOverlay"
+                onClick={(e) => {
+                    if (e.target.id === 'editProjectModalOverlay') {
+                        onClose();
+                    }
+                }}
+            >
+                <div className="task-detail-modal-card" onClick={(e) => e.stopPropagation()}>
+                    <div className="task-modal-header">
+                        <h2 className="task-modal-title">Edit project</h2>
+                        <button
+                            type="button"
+                            className="task-modal-close-btn"
+                            aria-label="Close"
+                            onClick={onClose}
+                        >
+                            <svg viewBox="0 0 24 24" width="22" height="22" stroke="currentColor" strokeWidth="2.5" fill="none" strokeLinecap="round" strokeLinejoin="round">
+                                <line x1="18" y1="6" x2="6" y2="18" />
+                                <line x1="6" y1="6" x2="18" y2="18" />
+                            </svg>
+                        </button>
+                    </div>
+
+                    <hr className="task-modal-divider" />
+
+                    <form onSubmit={handleSave}>
+                        <div className="task-modal-edit-body" style={{ paddingTop: 0 }}>
+                            {/* Title */}
+                            <div className="task-modal-form-group">
+                                <label htmlFor="editProjectTitleInput" className="task-modal-form-label">Title:</label>
+                                <input
+                                    type="text"
+                                    id="editProjectTitleInput"
+                                    className="task-modal-input"
+                                    value={title}
+                                    onChange={(e) => setTitle(e.target.value)}
+                                    placeholder="Project title..."
+                                    required
+                                    autoFocus
+                                />
+                            </div>
+
+                            {/* Description */}
+                            <div className="task-modal-form-group">
+                                <label htmlFor="editProjectDescInput" className="task-modal-form-label">Description:</label>
+                                <textarea
+                                    id="editProjectDescInput"
+                                    className="task-modal-textarea"
+                                    rows={4}
+                                    value={desc}
+                                    onChange={(e) => setDesc(e.target.value)}
+                                    placeholder="Project description..."
+                                />
+                            </div>
+
+                            {/* Status & Owner Row */}
+                            <div className="task-modal-form-row">
+                                <div className="task-modal-form-col">
+                                    <label htmlFor="editProjectStatusSelect" className="task-modal-form-label">Status:</label>
+                                    <select
+                                        id="editProjectStatusSelect"
+                                        className="task-modal-select"
+                                        value={status}
+                                        onChange={(e) => setStatus(e.target.value)}
+                                    >
+                                        <option value="PLANNING">PLANNING</option>
+                                        <option value="ACTIVE">ACTIVE</option>
+                                        <option value="ON_HOLD">ON_HOLD</option>
+                                        <option value="COMPLETED">COMPLETED</option>
+                                        <option value="ARCHIVED">ARCHIVED</option>
+                                    </select>
+                                </div>
+
+                                <div className="task-modal-form-col">
+                                    <label htmlFor="editProjectOwnerInput" className="task-modal-form-label">Owner:</label>
+                                    <div className="task-modal-input-with-button">
+                                        <input
+                                            type="text"
+                                            id="editProjectOwnerInput"
+                                            className="task-modal-input"
+                                            placeholder="Owner username (e.g. KDT)..."
+                                            value={owner}
+                                            onChange={(e) => setOwner(e.target.value)}
+                                        />
+                                        <button
+                                            type="button"
+                                            className="task-modal-search-btn"
+                                            onClick={handleOpenOwnerLookup}
+                                            title="Search and select owner"
+                                            aria-label="Search and select owner"
+                                        >
+                                            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+                                                <path d="M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z" />
+                                            </svg>
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* Start Date & Due Date Row */}
+                            <div className="task-modal-form-row">
+                                <div className="task-modal-form-col">
+                                    <label htmlFor="editProjectStartDateInput" className="task-modal-form-label">Start Date:</label>
+                                    <input
+                                        type="date"
+                                        id="editProjectStartDateInput"
+                                        className="task-modal-input"
+                                        value={startDate}
+                                        onChange={(e) => setStartDate(e.target.value)}
+                                    />
+                                </div>
+
+                                <div className="task-modal-form-col">
+                                    <label htmlFor="editProjectDueDateInput" className="task-modal-form-label">Due Date:</label>
+                                    <input
+                                        type="date"
+                                        id="editProjectDueDateInput"
+                                        className="task-modal-input"
+                                        value={dueDate}
+                                        onChange={(e) => setDueDate(e.target.value)}
+                                    />
+                                </div>
+                            </div>
+                        </div>
+
+                        <div className="sort-modal-footer">
+                            <button
+                                type="button"
+                                className="btn-sort-cancel"
+                                onClick={onClose}
+                                disabled={isSaving}
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                type="submit"
+                                className="btn-sort-apply"
+                                disabled={isSaving}
+                            >
+                                {isSaving ? 'Saving...' : 'Save Changes'}
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+
+            {isOwnerPickerOpen && (
+                <AssigneeSelectModal
+                    isOpen={isOwnerPickerOpen}
+                    onClose={() => setIsOwnerPickerOpen(false)}
+                    users={users}
+                    loading={loadingUsers}
+                    title="Select Owner"
+                    onSelectUser={(u) => {
+                        setOwner(u.username || u.fullname || '');
+                        setIsOwnerPickerOpen(false);
+                    }}
+                />
+            )}
+        </React.Fragment>
+    );
+}
+
 // New Task Footer Action
-function NewTaskFooter({ onOpenMembers, currentProjectId }) {
+function NewTaskFooter({ onOpenEditProject, onOpenMembers, currentProjectId, canManageProject }) {
+    const restrictedTitle = 'Only the project owner, ADMIN, or GOD can perform this action';
+
     return (
         <div className="new-task-footer-row">
             <span className="new-task-label">Assign new task?</span>
@@ -1518,7 +1852,18 @@ function NewTaskFooter({ onOpenMembers, currentProjectId }) {
                 <button
                     type="button"
                     className="btn-add-members"
+                    onClick={onOpenEditProject}
+                    disabled={!canManageProject}
+                    title={canManageProject ? 'Edit current project' : restrictedTitle}
+                >
+                    Edit project
+                </button>
+                <button
+                    type="button"
+                    className="btn-add-members"
                     onClick={onOpenMembers}
+                    disabled={!canManageProject}
+                    title={canManageProject ? 'Edit project members' : restrictedTitle}
                 >
                     Edit members
                 </button>
@@ -1531,6 +1876,30 @@ function NewTaskFooter({ onOpenMembers, currentProjectId }) {
             </div>
         </div>
     );
+}
+
+// Normalize raw task object from REST or SSE into Kanban task shape
+function formatTaskItem(t, fallbackUsername = 'KDT') {
+    const datesFormatted = t.dates || (t.start_date && t.end_date
+        ? `${t.start_date} - ${t.end_date}`
+        : (t.startDate && t.endDate
+            ? `${t.startDate} - ${t.endDate}`
+            : (t.dates || '')));
+
+    const rawDue = t.dueDate || t.due_date || t.deadline || t.endDate || t.end_date || '';
+
+    return {
+        id: String(t.id ?? t._id ?? Math.random()),
+        title: t.title || t.name || 'Task',
+        priority: (t.priority || 'MEDIUM').toUpperCase(),
+        assigner: t.assigner || t.assignee || t.createdBy || t.assignedTo || fallbackUsername || 'KDT',
+        desc: t.desc || t.description || '',
+        status: (t.status || 'TODO').toUpperCase(),
+        dates: datesFormatted,
+        assignedTo: t.assignedTo || t.assignee || t.assigner || fallbackUsername || 'Unassigned',
+        dueDate: rawDue || datesFormatted || '',
+        raw: t
+    };
 }
 
 // Fetch a single project's metadata, full tasks, and involved users
@@ -1568,28 +1937,7 @@ async function fetchSingleProjectData(projId, uname, { throwOnAllFailed = false 
         throw new Error(`Failed to fetch project ${projId} and its tasks`);
     }
 
-    const formattedTasks = taskList.map(t => {
-        const datesFormatted = t.dates || (t.start_date && t.end_date
-            ? `${t.start_date} - ${t.end_date}`
-            : (t.startDate && t.endDate
-                ? `${t.startDate} - ${t.endDate}`
-                : (t.dates || '')));
-
-        const rawDue = t.dueDate || t.due_date || t.deadline || t.endDate || t.end_date || '';
-
-        return {
-            id: String(t.id || t._id || Math.random()),
-            title: t.title || t.name || 'Task',
-            priority: (t.priority || 'MEDIUM').toUpperCase(),
-            assigner: t.assigner || t.assignee || t.createdBy || t.assignedTo || uname || 'KDT',
-            desc: t.desc || t.description || '',
-            status: (t.status || 'TODO').toUpperCase(),
-            dates: datesFormatted,
-            assignedTo: t.assignedTo || t.assignee || t.assigner || uname || 'Unassigned',
-            dueDate: rawDue || datesFormatted || '',
-            raw: t
-        };
-    });
+    const formattedTasks = taskList.map(t => formatTaskItem(t, uname));
 
     // Initially sort tasks by priority: URGENT -> HIGH -> MEDIUM -> LOW
     formattedTasks.sort((a, b) => getPriorityRank(a.priority) - getPriorityRank(b.priority));
@@ -1632,9 +1980,12 @@ async function fetchSingleProjectData(projId, uname, { throwOnAllFailed = false 
         desc: projData?.description || projData?.desc || '',
         status: (projData?.status || 'ACTIVE').toUpperCase(),
         dates: pDatesFormatted,
+        startDate: toInputDateString(projData?.startDate || projData?.start_date || ''),
+        dueDate: toInputDateString(projData?.dueDate || projData?.due_date || projData?.endDate || projData?.end_date || ''),
         owner: projData?.owner || projData?.createdBy || 'KDT',
         users: pUsers,
-        tasks: formattedTasks
+        tasks: formattedTasks,
+        raw: projData || null
     };
 }
 
@@ -1787,6 +2138,9 @@ function TaskContent() {
     const [isSortModalOpen, setIsSortModalOpen] = useState(false);
     const [activeSortFilter, setActiveSortFilter] = useState(null);
     const [sortModalResetKey, setSortModalResetKey] = useState(0);
+
+    // Edit Project Modal State
+    const [isEditProjectModalOpen, setIsEditProjectModalOpen] = useState(false);
 
     // Active Project Index & ID tracking
     const [currentProjectIndex, setCurrentProjectIndex] = useState(0);
@@ -1974,6 +2328,175 @@ function TaskContent() {
             }
         });
     }, [loading, isUnauthorized, data, projectIds, projects, activeProjectIndex, failedProjectIds, loadSingleProject]);
+
+    // Real-time SSE connection for active project task updates:
+    // GET /api/projects/{projectId}/tasks/stream?token=...
+    useEffect(() => {
+        if (
+            !activeProjectId ||
+            loading ||
+            isUnauthorized ||
+            !currentUser ||
+            currentUser.id === '?' ||
+            typeof window === 'undefined' ||
+            typeof window.EventSource === 'undefined'
+        ) {
+            return;
+        }
+
+        const jwtToken = localStorage.getItem('token') || '';
+        const apiBase = (request?.defaults?.baseURL || 'https://kdttaskflow.onrender.com').replace(/\/+$/, '');
+        const streamUrl = `${apiBase}/api/projects/${encodeURIComponent(activeProjectId)}/tasks/stream${jwtToken ? `?token=${encodeURIComponent(jwtToken)}` : ''}`;
+
+        let eventSource;
+        try {
+            eventSource = new EventSource(streamUrl, { withCredentials: true });
+        } catch (err) {
+            try {
+                eventSource = new EventSource(streamUrl);
+            } catch (fallbackErr) {
+                console.error('Failed to initialize task SSE EventSource:', fallbackErr);
+                return;
+            }
+        }
+
+        const resolveEventProjectId = (rawItem) => {
+            const rawProj = rawItem?.projectId ?? rawItem?.project_id ?? (typeof rawItem?.project === 'object' && rawItem?.project !== null ? rawItem.project?.id : rawItem?.project) ?? activeProjectId;
+            return String(rawProj);
+        };
+
+        const upsertTaskInCache = (rawTask, isCreate) => {
+            if (!rawTask || (rawTask.id === undefined && rawTask._id === undefined)) return;
+
+            const formatted = formatTaskItem(rawTask, currentUser?.username);
+            const targetProjId = resolveEventProjectId(rawTask);
+
+            client.setQueryData(taskQueryKey, (old) => {
+                if (!old || !Array.isArray(old.projects)) return old;
+
+                let didChange = false;
+                const updatedProjects = old.projects.map((proj) => {
+                    if (String(proj.id) !== String(targetProjId)) return proj;
+
+                    const existingTasks = Array.isArray(proj.tasks) ? proj.tasks : [];
+                    const existingIdx = existingTasks.findIndex(t => String(t.id) === String(formatted.id));
+                    didChange = true;
+
+                    if (existingIdx !== -1) {
+                        const nextTasks = existingTasks.map((t, idx) =>
+                            idx === existingIdx ? { ...t, ...formatted } : t
+                        );
+                        return { ...proj, tasks: nextTasks };
+                    }
+
+                    const nextTasks = [...existingTasks, formatted];
+                    if (isCreate) {
+                        nextTasks.sort((a, b) => getPriorityRank(a.priority) - getPriorityRank(b.priority));
+                    }
+                    return { ...proj, tasks: nextTasks };
+                });
+
+                return didChange ? { ...old, projects: updatedProjects } : old;
+            });
+
+            setSelectedTask(prev => (prev && String(prev.id) === String(formatted.id) ? { ...prev, ...formatted } : prev));
+        };
+
+        const removeTaskFromCache = (rawPayload) => {
+            const rawId = rawPayload?.taskId ?? rawPayload?.task_id ?? rawPayload?.id ?? rawPayload?._id ?? (typeof rawPayload === 'string' || typeof rawPayload === 'number' ? rawPayload : '');
+            const deletedId = rawId !== undefined && rawId !== null ? String(rawId) : '';
+            if (!deletedId) return;
+
+            const rawProj = rawPayload?.projectId ?? rawPayload?.project_id ?? null;
+            const targetProjId = rawProj !== undefined && rawProj !== null ? String(rawProj) : null;
+
+            client.setQueryData(taskQueryKey, (old) => {
+                if (!old || !Array.isArray(old.projects)) return old;
+
+                let didChange = false;
+                const updatedProjects = old.projects.map((proj) => {
+                    if (targetProjId && String(proj.id) !== targetProjId) return proj;
+                    const existingTasks = Array.isArray(proj.tasks) ? proj.tasks : [];
+                    if (!existingTasks.some(t => String(t.id) === deletedId)) return proj;
+
+                    didChange = true;
+                    return {
+                        ...proj,
+                        tasks: existingTasks.filter(t => String(t.id) !== deletedId)
+                    };
+                });
+
+                return didChange ? { ...old, projects: updatedProjects } : old;
+            });
+
+            setSelectedTask(prev => (prev && String(prev.id) === deletedId ? null : prev));
+        };
+
+        eventSource.addEventListener('CONNECTED', (e) => {
+            try {
+                const payload = e.data ? JSON.parse(e.data) : {};
+                console.debug('Tasks SSE connected:', payload);
+            } catch {
+                // ignore malformed handshake payload
+            }
+        });
+
+        eventSource.addEventListener('TASK_CREATED', (e) => {
+            try {
+                const event = JSON.parse(e.data);
+                upsertTaskInCache(event?.task || event?.data || event, true);
+            } catch (err) {
+                console.error('Failed to handle TASK_CREATED SSE event:', err);
+            }
+        });
+
+        eventSource.addEventListener('TASK_UPDATED', (e) => {
+            try {
+                const event = JSON.parse(e.data);
+                upsertTaskInCache(event?.task || event?.data || event, false);
+            } catch (err) {
+                console.error('Failed to handle TASK_UPDATED SSE event:', err);
+            }
+        });
+
+        eventSource.addEventListener('TASK_DELETED', (e) => {
+            try {
+                const event = JSON.parse(e.data);
+                removeTaskFromCache(event?.task || event?.data || event);
+            } catch (err) {
+                console.error('Failed to handle TASK_DELETED SSE event:', err);
+            }
+        });
+
+        eventSource.addEventListener('message', (e) => {
+            try {
+                if (!e.data) return;
+                const event = JSON.parse(e.data);
+                const eventType = String(event?.type || event?.event || event?.action || '').toUpperCase();
+                if (eventType === 'TASK_CREATED') {
+                    upsertTaskInCache(event?.task || event?.data || event, true);
+                } else if (eventType === 'TASK_UPDATED') {
+                    upsertTaskInCache(event?.task || event?.data || event, false);
+                } else if (eventType === 'TASK_DELETED') {
+                    removeTaskFromCache(event?.task || event?.data || event);
+                }
+            } catch {
+                // ignore non-JSON keep-alive messages
+            }
+        });
+
+        eventSource.addEventListener('HEARTBEAT', () => {
+            // keep-alive
+        });
+
+        eventSource.onerror = (err) => {
+            console.debug('Task SSE connection notice:', err);
+        };
+
+        return () => {
+            eventSource.close();
+        };
+    }, [activeProjectId, loading, isUnauthorized, currentUser, client, taskQueryKey]);
 
     // Switch to Previous Project
     const handlePrevProject = () => {
@@ -2287,7 +2810,42 @@ function TaskContent() {
         setIsSortModalOpen(false);
     };
 
+    const canManageProject = useMemo(() => {
+        if (!currentProject || !currentUser || currentUser.id === '?') return false;
+        const normalizedRole = String(currentUser.role || '').toUpperCase();
+        if (normalizedRole.includes('ADMIN') || normalizedRole.includes('GOD')) {
+            return true;
+        }
+        const ownerRaw = typeof currentProject.owner === 'object' && currentProject.owner !== null
+            ? (currentProject.owner.username || currentProject.owner.id || currentProject.owner.name || currentProject.owner.fullname || '')
+            : String(currentProject.owner || '');
+        const cleanOwner = ownerRaw.replace(/^@+/, '').toLowerCase().trim();
+        if (!cleanOwner) return false;
+        return (
+            (currentUser.username && String(currentUser.username).replace(/^@+/, '').toLowerCase().trim() === cleanOwner) ||
+            (currentUser.fullname && String(currentUser.fullname).toLowerCase().trim() === cleanOwner) ||
+            (currentUser.id && String(currentUser.id).toLowerCase().trim() === cleanOwner)
+        );
+    }, [currentProject, currentUser]);
+
+    const handleOpenEditProject = () => {
+        if (!canManageProject || !currentProject) return;
+        setIsEditProjectModalOpen(true);
+    };
+
+    const handleProjectUpdated = (updatedProject) => {
+        client.setQueryData(taskQueryKey, (old) => {
+            if (!old || !old.projects) return old;
+            const updatedProjects = old.projects.map((proj) => {
+                if (String(proj.id) !== String(updatedProject.id)) return proj;
+                return { ...proj, ...updatedProject };
+            });
+            return { ...old, projects: updatedProjects };
+        });
+    };
+
     const handleOpenGlobalMembers = () => {
+        if (!canManageProject) return;
         setModalConfig({
             isOpen: true,
             title: 'Edit Members',
@@ -2312,7 +2870,7 @@ function TaskContent() {
 
     // Add or remove user from the current project via PUT /api/users/{ID}
     const handleToggleMember = async (user, isCurrentlyInProject) => {
-        if (!currentProject || !currentProject.id) return;
+        if (!canManageProject || !currentProject || !currentProject.id) return;
 
         // Prevent removing the project owner
         const ownerIdentifier = typeof currentProject.owner === 'object' && currentProject.owner !== null
@@ -2519,8 +3077,22 @@ function TaskContent() {
 
                         {/* Bottom Action Footer */}
                         <NewTaskFooter
+                            onOpenEditProject={handleOpenEditProject}
                             onOpenMembers={handleOpenGlobalMembers}
                             currentProjectId={currentProject?.id}
+                            canManageProject={canManageProject}
+                        />
+
+                        {/* Edit Project Modal (Owner / ADMIN / GOD only) */}
+                        <EditProjectModal
+                            isOpen={isEditProjectModalOpen}
+                            project={currentProject}
+                            onClose={() => setIsEditProjectModalOpen(false)}
+                            onProjectUpdated={handleProjectUpdated}
+                            users={globalUsers && globalUsers.length > 0 ? globalUsers : (currentProject?.users || [])}
+                            loadingUsers={loadingGlobalUsers}
+                            onEnsureUsersLoaded={handleEnsureUsersLoaded}
+                            onShowToast={(msg, type) => setToast({ message: msg, type })}
                         />
 
                         {/* Task Detail Prompt Modal (Reference Image) */}
